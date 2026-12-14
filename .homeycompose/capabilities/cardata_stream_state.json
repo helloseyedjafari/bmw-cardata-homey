@@ -6,6 +6,7 @@
   },
   "values": [
     { "id": "connected", "title": { "en": "Live", "nl": "Live" } },
+    { "id": "no_data", "title": { "en": "No data", "nl": "Geen data" } },
     { "id": "connecting", "title": { "en": "Connecting", "nl": "Verbinden" } },
     { "id": "reconnecting", "title": { "en": "Reconnecting", "nl": "Opnieuw verbinden" } },
     { "id": "disabled", "title": { "en": "Off", "nl": "Uit" } },

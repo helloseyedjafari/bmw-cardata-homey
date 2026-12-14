@@ -1,3 +1,6 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import {
   isStreamState,
   mapConnectionState,
@@ -70,11 +73,28 @@ describe('StreamState', () => {
     it('should_useTheEnglishCapabilityTitles', () => {
       expect(STREAM_STATE_TITLES).toEqual({
         connected: 'Live',
+        no_data: 'No data',
         connecting: 'Connecting',
         reconnecting: 'Reconnecting',
         disabled: 'Off',
         unavailable: 'Unavailable',
       });
+    });
+
+    it('should_keepCapabilityValuesInSyncWithTitles', () => {
+      const capability = JSON.parse(
+        readFileSync(
+          join(__dirname, '../../.homeycompose/capabilities/cardata_stream_state.json'),
+          'utf8'
+        )
+      ) as { values: { id: string; title: { en: string } }[] };
+
+      expect(capability.values.map((v) => v.id).sort()).toEqual(
+        Object.keys(STREAM_STATE_TITLES).sort()
+      );
+      for (const value of capability.values) {
+        expect(value.title.en).toBe(STREAM_STATE_TITLES[value.id as StreamState]);
+      }
     });
   });
 });

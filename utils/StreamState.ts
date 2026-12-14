@@ -8,6 +8,8 @@ import type { ConnectionState } from '../lib/streaming/IMqttClient';
 export const StreamState = {
   /** The stream is connected and delivering data. */
   CONNECTED: 'connected',
+  /** Connected, but BMW sends nothing the car is known to have uploaded (see utils/StreamNoData.ts). */
+  NO_DATA: 'no_data',
   /** The first connection attempt is in progress. */
   CONNECTING: 'connecting',
   /** The stream is down and the app is recovering (client reconnect or scheduled retry). */
@@ -27,6 +29,7 @@ export type StreamState = (typeof StreamState)[keyof typeof StreamState];
  */
 export const STREAM_STATE_TITLES: Record<StreamState, string> = {
   [StreamState.CONNECTED]: 'Live',
+  [StreamState.NO_DATA]: 'No data',
   [StreamState.CONNECTING]: 'Connecting',
   [StreamState.RECONNECTING]: 'Reconnecting',
   [StreamState.DISABLED]: 'Off',
