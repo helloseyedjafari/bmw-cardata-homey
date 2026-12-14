@@ -36,7 +36,7 @@ You do this once per account.
 
 This step matters. The live stream only sends the items you tick here. Anything you leave out only updates on the half-hourly poll, and drive sessions never finish without the trip items.
 
-In the same CarData tile, under **CarData Stream**, open **Change data selection**, tick the items below and save.
+In the same CarData tile, under **CarData Stream**, open **Configure data stream** (**Change data selection** once a stream exists), tick the items below and press **Submit and initiate stream**.
 
 | Powers                       | Data item                                                         | What it is                                                      |
 | ---------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -132,7 +132,7 @@ Triggers fire only when a value really changes between two known states: never o
 | Drive session started                       | the car first moves more than 50 m after being parked (start location and mileage are tags)                | the location items, `vehicle.trip.segment.end.*`                              |
 | Drive session completed                     | a trip ends (start and end location and mileage are tags)                                                  | `vehicle.trip.segment.end.time`, `vehicle.trip.segment.end.travelledDistance` |
 | Refuelled                                   | the fuel level rises by more than the threshold in the device settings (petrol, diesel and plug-in hybrid) | the fuel items                                                                |
-| Car data stream changed                     | the stream goes Live, Reconnecting, No data, Off or Unavailable (the new state is a tag)                   | none                                                                          |
+| Car data stream changed                     | the stream goes Live, Connecting, Reconnecting, No data, Off or Unavailable (the new state is a tag)       | none                                                                          |
 
 | Condition                                             | True when                                                                         | Needs these data items                              |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------- |
@@ -167,9 +167,9 @@ Each car shows two extra values in Homey:
 - **Car data stream**: Live, Connecting, Reconnecting, No data (connected, but BMW sends nothing the car is known to have uploaded), Off (turned off in the device settings) or Unavailable (the app can't start the stream at all, for example after a failed sign-in).
 - **Last car data**: when the car measured the newest data received, by stream or by poll. It uses the car's own timestamps, so old data replayed after a reconnect doesn't look fresh.
 
-The app compares the half-hourly poll with what the stream delivered. If the poll shows the car uploaded data more than 15 minutes after the newest data the stream delivered, the stream shows No data until the next stream message. A parked car never causes it.
+The app compares the half-hourly poll with what the stream delivered. If the poll shows the car uploaded data the stream normally carries more than 15 minutes after the newest data the stream delivered, the stream shows No data until the next stream message. Items you didn't tick in step 2 and data measured while the stream was down don't count.
 
-A parked car can stay silent for hours while the stream is perfectly fine. Use the **Car data stream is live** condition to decide whether a battery level read earlier is still current.
+A parked car can stay silent for hours while the stream is perfectly fine, and that never shows as No data. Use the **Car data stream is live** condition to decide whether a battery level read earlier is still current.
 
 **Polling is the fallback.** The app also asks BMW for the car's data every 30 minutes. That covers anything the stream doesn't send and fills the gaps when the stream is down. BMW allows 50 requests a day, so the interval can't be set below 30 minutes.
 
@@ -186,13 +186,13 @@ App settings (Apps, CarData for BMW & MINI, Configure): your **geofences** for t
 
 ## Troubleshooting
 
-- **A value only updates every half hour, not live.** That data item isn't ticked under **Change data selection**. Tick it in [step 2](#step-2-choose-the-data-the-stream-sends). The change takes effect after a minute or two.
+- **A value only updates every half hour, not live.** That data item isn't ticked under **Configure data stream** or **Change data selection**. Tick it in [step 2](#step-2-choose-the-data-the-stream-sends). The change takes effect after a minute or two.
 - **Drive sessions never end.** Tick the two trip items, `vehicle.trip.segment.end.time` and `vehicle.trip.segment.end.travelledDistance`.
 - **Scope error when creating the CarData client.** See step 1, point 4: reload the page, add one scope, wait about 30 seconds, then add the other.
 - **The stream keeps disconnecting and reconnecting.** BMW allows **one** live stream per account. If another client streams from the same account, the two disconnect each other. Examples are the original "BMW / Mini Connected" Homey app with streaming on, Home Assistant BMW CarData integrations and evcc. Turn the stream off in all but one of them.
 - **Last car data is hours old.** That's normal for a parked car. Lock or unlock the car, or start the climate in the My BMW app, and it should update within seconds.
 - **Car data stream says Unavailable.** The app can't start the stream, for example after a failed sign-in. Use the device's **Repair** option to sign in again.
-- **Car data stream says No data.** BMW sends nothing on the stream. Usually the data selection is empty or was reset. Open the CarData tile in the BMW portal, check the items under **Change data selection** ([step 2](#step-2-choose-the-data-the-stream-sends)) and press **Submit and initiate stream**. Then lock or unlock the car: the stream shows Live again with the first message.
+- **Car data stream says No data.** BMW sends nothing on the stream. Usually the data selection is empty or was reset. Open the CarData tile in the BMW portal, check the items under **Configure data stream** or **Change data selection** ([step 2](#step-2-choose-the-data-the-stream-sends)) and press **Submit and initiate stream**. Then lock or unlock the car: the stream shows Live again with the first message.
 - **The code in Homey expired.** The code is valid for a few minutes. Press **Try Again** to get a new one.
 - **The lock state arrives late.** BMW sends the lock state only now and then, so lock and unlock Flows can run late.
 
