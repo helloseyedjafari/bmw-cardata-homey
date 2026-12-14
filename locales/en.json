@@ -53,7 +53,7 @@
         "step1": "Sign in on the My BMW or My MINI website for your country and open your vehicle overview",
         "step2": "Select your car, open the BMW CarData tile (on MINI: MINI CarData) and press Create CarData Client",
         "step3": "Switch on both CarData API and CarData Stream, then copy the Client ID. If the portal shows a scope error, reload the page, add one, wait about 30 seconds, then add the other",
-        "step4": "Under CarData Stream, open Change data selection, tick the data items the app needs (listed in the setup guide below) and save",
+        "step4": "Under CarData Stream, open Configure data stream (Change data selection once a stream exists), tick the data items the app needs (listed in the setup guide below) and press Submit and initiate stream",
         "guide": "Setup guide:"
       }
     },
