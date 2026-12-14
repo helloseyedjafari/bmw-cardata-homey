@@ -65,6 +65,12 @@ import {
  */
 type EvChargingState = 'plugged_in_charging' | 'plugged_in_paused' | 'plugged_in' | 'plugged_out';
 
+/**
+ * Whether the stream is flagged as No data: `SET`, `CLEAR`, or `UNREAD` until the flag has been
+ * read from the device store (see Vehicle.isStreamNoData).
+ */
+type StreamNoDataFlag = 'SET' | 'CLEAR' | 'UNREAD';
+
 export class Vehicle extends Device {
   currentVehicleState: VehicleStatus | null = null;
 
@@ -105,9 +111,9 @@ export class Vehicle extends Device {
   private _streamingEnabled?: boolean;
   // Last stream state shown in the cardata_stream_state capability
   private _streamState?: StreamState;
-  // Whether the stream is shown as No data (see isStreamNoData): in-memory copy of the stored flag,
-  // undefined until it has been read from the device store
-  private _streamNoData?: boolean;
+  // Whether the stream is flagged as No data: in-memory copy of the stored flag. Read it with
+  // `?? 'UNREAD'` (see isStreamNoData); undefined means the same as UNREAD.
+  private _streamNoDataFlag?: StreamNoDataFlag;
   // Item keys the stream has delivered at least once, undefined until read from the device store
   private _learnedStreamKeys?: Set<string>;
   // Newest time the car measured any item the stream delivered (epoch ms). Memory only: an app
@@ -788,18 +794,24 @@ export class Vehicle extends Device {
    * Anything other than a stored `true` counts as false.
    */
   private isStreamNoData(): boolean {
-    this._streamNoData ??= this.getStoreValue(STORE_KEY_STREAM_NO_DATA) === true;
-    return this._streamNoData;
+    let flag = this._streamNoDataFlag ?? 'UNREAD';
+    if (flag === 'UNREAD') {
+      flag = this.getStoreValue(STORE_KEY_STREAM_NO_DATA) === true ? 'SET' : 'CLEAR';
+      this._streamNoDataFlag = flag;
+    }
+    return flag === 'SET';
   }
 
   /**
-   * Set or clear the No data flag, in memory at once and in the device store straight after.
+   * Set or clear the No data flag: in memory before the first await, then in the device store.
+   * A caller that needs to act on the new flag before the store answers can call this without
+   * awaiting it at once, and await the returned write afterwards.
    * A store failure is logged as a warning and never thrown: the in-memory flag still holds.
    *
    * @param value - True to flag No data, false to clear it
    */
   private async setStreamNoData(value: boolean): Promise<void> {
-    this._streamNoData = value;
+    this._streamNoDataFlag = value ? 'SET' : 'CLEAR';
     try {
       await this.setStoreValue(STORE_KEY_STREAM_NO_DATA, value);
     } catch (error) {
@@ -813,15 +825,19 @@ export class Vehicle extends Device {
    * Clear the No data flag and note why in the event log. Does nothing when it is not set.
    * The caller shows the new stream state.
    *
+   * The flag and the event log change before the first await; only the store write is awaited
+   * after that (see setStreamNoData).
+   *
    * @param by - What ended No data
    */
   private async clearStreamNoData(by: 'stream message' | 'streaming turned off'): Promise<void> {
     if (!this.isStreamNoData()) {
       return;
     }
-    await this.setStreamNoData(false);
+    const persisted = this.setStreamNoData(false);
     this.eventLog?.record('stream', { event: 'no data cleared', by });
     this.logger?.info(`Stream No data cleared by ${by} for vehicle ${this.deviceData.id}`);
+    await persisted;
   }
 
   /**
@@ -890,7 +906,9 @@ export class Vehicle extends Device {
 
   /**
    * Note that the stream delivered data: learn its items, remember when the car measured it, and
-   * show Live again when the stream was shown as No data. Never throws.
+   * clear the No data flag. Shows Live again when the stream is shown as No data; in any other
+   * state (a late message while reconnecting) only the flag goes, and the next `connected` shows
+   * Live. Never throws.
    *
    * @param message - A stream message that carries at least one data point
    */
@@ -901,8 +919,12 @@ export class Vehicle extends Device {
       await this.learnStreamKeys(Object.keys(message.data));
 
       if (this.isStreamNoData()) {
-        await this.clearStreamNoData('stream message');
-        await this.setStreamState(StreamState.CONNECTED);
+        // Flag and state change together, before the store is awaited (see detectStreamNoData)
+        const cleared = this.clearStreamNoData('stream message');
+        if (this._streamState === StreamState.NO_DATA) {
+          await this.setStreamState(StreamState.CONNECTED);
+        }
+        await cleared;
       }
     } catch (error) {
       this.logger?.warn(
@@ -916,6 +938,10 @@ export class Vehicle extends Device {
    * (see utils/StreamNoData.ts for the rule). Only checks while the stream is shown as Live.
    * Never throws.
    *
+   * The check, the flag, the event log entry and the new stream state all happen before the first
+   * await, so no stream message or connection change can slip in between and leave the state out
+   * of step with the flag. Only the store write is awaited afterwards.
+   *
    * @param rawData - The telematic data the poll returned
    */
   private async detectStreamNoData(rawData: Record<string, unknown>): Promise<void> {
@@ -925,10 +951,11 @@ export class Vehicle extends Device {
     }
 
     try {
+      const streamTimeMs = this._streamDataTimeMs;
       const verdict = evaluateStreamNoData({
         polled: rawData,
         learnedKeys: this.getLearnedStreamKeys(),
-        streamDataTimeMs: this._streamDataTimeMs,
+        streamDataTimeMs: streamTimeMs,
         connectedSinceMs,
         now: Date.now(),
       });
@@ -938,20 +965,21 @@ export class Vehicle extends Device {
 
       const iso = (ms: number | undefined): string | null =>
         ms === undefined ? null : new Date(ms).toISOString();
-      await this.setStreamNoData(true);
+      const persisted = this.setStreamNoData(true);
       this.eventLog?.record('stream', {
         event: 'no data',
         pollTime: iso(verdict.pollTimeMs),
-        streamTime: iso(this._streamDataTimeMs),
+        streamTime: iso(streamTimeMs),
         connectedSince: iso(connectedSinceMs),
         newestItem: verdict.newestItem,
       });
       this.logger?.info(
         `Stream shows No data for vehicle ${this.deviceData.id}: the poll has ${verdict.newestItem} ` +
           `measured at ${iso(verdict.pollTimeMs)}, the stream has data up to ` +
-          `${iso(this._streamDataTimeMs) ?? 'none'} (connected since ${iso(connectedSinceMs)})`
+          `${iso(streamTimeMs) ?? 'none'} (connected since ${iso(connectedSinceMs)})`
       );
       await this.setStreamState(StreamState.NO_DATA);
+      await persisted;
     } catch (error) {
       this.logger?.warn(
         `Failed to check the stream for No data for vehicle ${this.deviceData.id}: ${String(error)}`

@@ -313,7 +313,8 @@ describe('Vehicle No data stream state', () => {
       await connect();
       await handleMessage(streamMessage(at(0), K));
       setTime(40);
-      pollReturns({ [P]: at(20) });
+      // A README default item, but not one this stream delivered: the learned set replaces the defaults
+      pollReturns({ [TRUNK]: at(20) });
 
       await poll();
       await settle();
@@ -420,6 +421,26 @@ describe('Vehicle No data stream state', () => {
       expect(triggerCard.trigger).toHaveBeenCalledTimes(1);
     });
 
+    it('should_clearFlagButStayReconnecting_when_messageArrivesWhileReconnecting', async () => {
+      store.set(STORE_KEY_STREAM_NO_DATA, true);
+      await connect();
+      clients[0].emitState('reconnecting');
+      await settle();
+      expect(streamState()).toBe('reconnecting');
+
+      // A late message of the client that is being replaced
+      await handleMessage(streamMessage(at(1), K));
+      await settle();
+
+      expect(streamState()).toBe('reconnecting');
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBe(false);
+
+      // The next connected state shows Live: the flag is gone
+      clients[0].emitState('connected');
+      await settle();
+      expect(streamState()).toBe('connected');
+    });
+
     it('should_stayNoData_when_messageCarriesNoData', async () => {
       await reachNoData();
 
@@ -470,6 +491,107 @@ describe('Vehicle No data stream state', () => {
       expect(streamState()).toBe('disabled');
       expect(streamEvents()).toEqual([]);
       expect(store.has(STORE_KEY_STREAM_NO_DATA)).toBe(false);
+    });
+  });
+
+  describe('while the No data flag is being written to the store', () => {
+    /** Hold back writes of the No data flag until `release` is called; they land in order. */
+    const holdFlagWrites = () => {
+      const pending: Array<() => void> = [];
+      (vehicle.setStoreValue as jest.Mock).mockImplementation((key: string, value: unknown) => {
+        if (key !== STORE_KEY_STREAM_NO_DATA) {
+          store.set(key, value);
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          pending.push(() => {
+            store.set(key, value);
+            resolve();
+          });
+        });
+      });
+      return {
+        pendingCount: () => pending.length,
+        release: () => pending.splice(0).forEach((land) => land()),
+      };
+    };
+
+    /** Let a chain of awaits run as far as it can without a promise being resolved by the test. */
+    const settleFully = async () => {
+      for (let i = 0; i < 10; i++) {
+        await settle();
+      }
+    };
+
+    /** Connect, deliver K, then start a poll that proves the stream missed an upload. */
+    const startDetectionWithSlowStore = async () => {
+      await connect();
+      await handleMessage(streamMessage(at(0), K));
+      const flagWrites = holdFlagWrites();
+      setTime(40);
+      pollReturns({ [K]: at(20) });
+
+      const polling = poll();
+      await settleFully();
+      // Detection has shown No data and is waiting for the store
+      expect(streamState()).toBe('no_data');
+      expect(flagWrites.pendingCount()).toBe(1);
+      return { polling, flagWrites };
+    };
+
+    it('should_endLive_when_streamMessageArrivesWhileDetectionWritesFlag', async () => {
+      const { polling, flagWrites } = await startDetectionWithSlowStore();
+
+      const handling = handleMessage(streamMessage(at(40), K));
+      await settleFully();
+      // The message has already cleared the flag and shown Live, before any write has landed
+      expect(streamState()).toBe('connected');
+
+      flagWrites.release();
+      await Promise.all([polling, handling]);
+      await settleFully();
+
+      expect(streamState()).toBe('connected');
+      expect(vehicle['isStreamNoData']()).toBe(false);
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBe(false);
+      expect(streamEvents().map((details) => details.event)).toEqual([
+        'no data',
+        'no data cleared',
+      ]);
+    });
+
+    it('should_endReconnecting_when_connectionDropsWhileDetectionWritesFlag', async () => {
+      const { polling, flagWrites } = await startDetectionWithSlowStore();
+
+      clients[0].emitState('reconnecting');
+      await settleFully();
+
+      flagWrites.release();
+      await polling;
+      await settleFully();
+
+      // The drop is not overwritten by the detection that was already under way
+      expect(streamState()).toBe('reconnecting');
+      expect(streamStateWrites().slice(-2)).toEqual(['no_data', 'reconnecting']);
+
+      // The flag was set, so the reconnect reads No data and not Live
+      clients[0].emitState('connected');
+      await settleFully();
+      expect(streamState()).toBe('no_data');
+    });
+
+    it('should_logTheStreamTimeOfTheCheck_when_streamMessageArrivesWhileDetectionWritesFlag', async () => {
+      const { polling, flagWrites } = await startDetectionWithSlowStore();
+
+      const handling = handleMessage(streamMessage(at(40), K));
+      await settleFully();
+      flagWrites.release();
+      await Promise.all([polling, handling]);
+
+      // The message that arrived afterwards must not leak into the entry of the check before it
+      expect(streamEvents()[0]).toEqual(
+        expect.objectContaining({ event: 'no data', streamTime: at(0), pollTime: at(20) })
+      );
     });
   });
 
@@ -571,16 +693,18 @@ describe('Vehicle No data stream state', () => {
     });
 
     it('should_useStoredLearnedItems_when_restarted', async () => {
-      store.set(STORE_KEY_STREAM_LEARNED_KEYS, [K]);
+      // P is no README default item: only the stored learned set can make it count
+      store.set(STORE_KEY_STREAM_LEARNED_KEYS, [P]);
       await connect();
       setTime(20);
 
-      pollReturns({ [P]: at(20) });
+      // K is a README default item, but the stream is known to carry P instead
+      pollReturns({ [K]: at(20) });
       await poll();
       await settle();
       expect(streamState()).toBe('connected');
 
-      pollReturns({ [K]: at(20) });
+      pollReturns({ [P]: at(20) });
       await poll();
       await settle();
       expect(streamState()).toBe('no_data');
