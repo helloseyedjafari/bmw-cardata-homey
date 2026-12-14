@@ -13,7 +13,7 @@ import type { ITokenStore } from '../../../lib/types/ITokenStore';
 import type { ILogger } from '../../../lib/types/ILogger';
 import type { DeviceCodeResponse, AuthToken } from '../../../lib/models';
 import { PkceGenerator } from '../../../lib/auth/PkceGenerator';
-import { AuthenticationError, NetworkError } from '../../../lib/types/errors';
+import { AuthenticationError, NetworkError, TimeoutError } from '../../../lib/types/errors';
 
 // Mock fetch globally
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
@@ -471,6 +471,120 @@ describe('DeviceCodeAuthProvider - Comprehensive Tests', () => {
 
       // Act & Assert
       await expect(authProvider.getValidAccessToken()).rejects.toThrow(AuthenticationError);
+    });
+  });
+
+  describe('getToken() cancellation', () => {
+    const refreshResponse = () =>
+      createFetchResponse({
+        gcid: 'gcid',
+        access_token: 'refreshed_access_token',
+        refresh_token: 'refreshed_refresh_token',
+        id_token: 'refreshed_id_token',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      });
+
+    /** A stored token whose access token is already expired, so getToken() has to refresh */
+    const storeExpiredToken = () => {
+      const expiredToken: AuthToken = {
+        gcid: 'test-gcid',
+        accessToken: 'expired_access_token',
+        refreshToken: 'stored_refresh_token',
+        idToken: 'expired_id_token',
+        tokenType: 'Bearer',
+        expiresAt: Math.floor(Date.now() / 1000) - 10,
+      };
+      mockTokenStore.retrieveToken.mockResolvedValue(expiredToken);
+    };
+
+    /** A fetch that never answers but rejects when its request is aborted, like the real one */
+    const stallFetchUntilAborted = () => {
+      mockFetch.mockImplementation(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error));
+          })
+      );
+    };
+
+    beforeEach(() => {
+      authProvider = new DeviceCodeAuthProvider(mockTokenStore, clientId, options);
+      storeExpiredToken();
+    });
+
+    it('should_passSignalToRefreshRequest_when_signalGiven', async () => {
+      mockFetch.mockResolvedValueOnce(refreshResponse());
+      const controller = new AbortController();
+
+      const token = await authProvider.getToken({ signal: controller.signal });
+
+      expect(token.idToken).toBe('refreshed_id_token');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect((mockFetch.mock.calls[0][1] as RequestInit).signal).toBe(controller.signal);
+    });
+
+    it('should_refreshWithoutSignal_when_noOptionsGiven', async () => {
+      mockFetch.mockResolvedValueOnce(refreshResponse());
+
+      const token = await authProvider.getToken();
+
+      expect(token.idToken).toBe('refreshed_id_token');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect((mockFetch.mock.calls[0][1] as RequestInit).signal).toBeUndefined();
+    });
+
+    it('should_cancelRefreshAndNotRetry_when_signalAbortedWhileRefreshing', async () => {
+      stallFetchUntilAborted();
+      const controller = new AbortController();
+      const pending = authProvider.getToken({ signal: controller.signal });
+      const outcome = pending.then(
+        () => 'fulfilled',
+        (error: unknown) => error
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      controller.abort(new TimeoutError('OAuth token request timed out', 30000));
+      const error = await outcome;
+
+      expect(error).toBeInstanceOf(TimeoutError);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockFetch).toHaveBeenCalledTimes(1); // no second attempt
+      expect(mockTokenStore.storeToken).not.toHaveBeenCalled();
+    });
+
+    it('should_rejectWithNetworkError_when_signalAbortedWithoutReason', async () => {
+      stallFetchUntilAborted();
+      const controller = new AbortController();
+      const pending = authProvider.getToken({ signal: controller.signal });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      controller.abort();
+
+      await expect(pending).rejects.toThrow(NetworkError);
+      await expect(pending).rejects.toThrow('Token refresh was aborted');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('should_rejectWithoutRefreshing_when_signalAlreadyAborted', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('cancelled before it started'));
+
+      await expect(authProvider.getToken({ signal: controller.signal })).rejects.toThrow(
+        'cancelled before it started'
+      );
+
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('should_keepWrappingNetworkFailuresAsNetworkError_when_signalGivenButNotAborted', async () => {
+      mockFetch.mockRejectedValueOnce(new TypeError('Network request failed'));
+      const controller = new AbortController();
+
+      await expect(authProvider.getToken({ signal: controller.signal })).rejects.toThrow(
+        NetworkError
+      );
     });
   });
 

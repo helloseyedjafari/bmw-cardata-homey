@@ -8,6 +8,7 @@
 import * as mqtt from 'mqtt';
 import { createHash } from 'crypto';
 import type { IAuthProvider } from '../auth/IAuthProvider';
+import type { AuthToken } from '../models';
 import type { ILogger } from '../types/ILogger';
 import type { IMqttClient, ConnectionState, QoS } from './IMqttClient';
 import type { StreamMessage } from './StreamMessage';
@@ -20,6 +21,7 @@ import {
   DEFAULT_KEEPALIVE,
   DEFAULT_RECONNECT_PERIOD,
   DEFAULT_CONNECT_TIMEOUT,
+  TOKEN_ACQUISITION_TIMEOUT_MS,
   DEFAULT_QOS,
   RECOVERY_RETRY_DELAYS,
   CREDENTIAL_RENEWAL,
@@ -131,6 +133,10 @@ type EventHandlers = {
  * - Auth recovery: if the broker rejects the credentials anyway, it reconnects with fresh ones.
  * - Backoff: if such a reconnect fails, it is retried (see RECOVERY_RETRY_DELAYS) until it
  *   succeeds or the owner calls disconnect().
+ *
+ * Every wait on the network is bounded, so a stalled request ends in an error that the steps
+ * above handle instead of leaving the stream stuck: the OAuth token request that precedes each
+ * (re)connect (TOKEN_ACQUISITION_TIMEOUT_MS) and the broker connection (connectTimeout).
  */
 export class MqttStreamClient implements IMqttClient {
   private client?: mqtt.MqttClient;
@@ -149,6 +155,7 @@ export class MqttStreamClient implements IMqttClient {
   private renewalTimer?: ReturnType<typeof setTimeout>; // Proactive credential renewal
   private retryTimer?: ReturnType<typeof setTimeout>; // Backoff before the next recovery attempt
   private abortConnectWait?: () => void; // Rejects the connect attempt currently being awaited
+  private abortTokenRequest?: (reason: Error) => void; // Cancels the token request being awaited
 
   /**
    * Create MQTT stream client
@@ -248,8 +255,8 @@ export class MqttStreamClient implements IMqttClient {
    * Disconnect from MQTT broker
    *
    * This is the owner stopping the client: it cancels credential renewal, any pending recovery
-   * retry and any recovery or connect attempt in flight. Nothing reconnects afterwards until
-   * connect() is called again.
+   * retry and any recovery or connect attempt in flight, including its OAuth token request.
+   * Nothing reconnects afterwards until connect() is called again.
    */
   async disconnect(): Promise<void> {
     this.stoppedByOwner = true;
@@ -258,6 +265,7 @@ export class MqttStreamClient implements IMqttClient {
     this.clearRetryTimer();
     this.retryAttempt = 0;
     this.abortConnectWait?.();
+    this.abortTokenRequest?.(new Error('OAuth token request cancelled by disconnect()'));
     this.setConnectionState('disconnected');
 
     const client = this.client;
@@ -409,10 +417,13 @@ export class MqttStreamClient implements IMqttClient {
 
   /**
    * Get MQTT credentials from OAuth tokens
+   *
+   * Fails with a TimeoutError if the token takes longer than TOKEN_ACQUISITION_TIMEOUT_MS, so a
+   * stalled refresh cannot keep a connect or recovery attempt waiting forever.
    */
   private async getMqttCredentials(): Promise<MqttCredentials> {
     try {
-      const token = await this.authProvider.getToken();
+      const token = await this.requestToken();
 
       if (!token.gcid) {
         throw new AuthenticationError('Missing gcid in OAuth token', 'MISSING_GCID');
@@ -434,6 +445,65 @@ export class MqttStreamClient implements IMqttClient {
       this.logger?.error('Failed to get MQTT credentials', err);
       throw error;
     }
+  }
+
+  /**
+   * Ask the auth provider for a token and wait for it for at most TOKEN_ACQUISITION_TIMEOUT_MS
+   *
+   * The provider gets an AbortSignal, so a request still in flight (e.g. a token refresh) is
+   * cancelled when the deadline passes or when the client is disconnected or torn down meanwhile.
+   * The wait itself does not depend on the provider honouring the signal: the returned promise
+   * rejects either way, and a token that arrives late is ignored. The deadline timer never
+   * outlives the request.
+   *
+   * @returns The token from the auth provider
+   * @throws {TimeoutError} If the provider does not answer in time
+   */
+  private requestToken(): Promise<AuthToken> {
+    return new Promise<AuthToken>((resolve, reject) => {
+      const controller = new AbortController();
+      let settled = false;
+
+      const finish = () => {
+        settled = true;
+        clearTimeout(timer);
+        if (this.abortTokenRequest === cancel) {
+          this.abortTokenRequest = undefined;
+        }
+      };
+
+      const cancel = (reason: Error) => {
+        if (settled) return;
+        finish();
+        controller.abort(reason);
+        reject(reason);
+      };
+
+      const timer = this.startBackgroundTimer(() => {
+        cancel(new TimeoutError('OAuth token request timed out', TOKEN_ACQUISITION_TIMEOUT_MS));
+      }, TOKEN_ACQUISITION_TIMEOUT_MS);
+      this.abortTokenRequest = cancel;
+
+      const fail = (error: unknown) => {
+        if (settled) return;
+        finish();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      };
+
+      let request: Promise<AuthToken>;
+      try {
+        request = this.authProvider.getToken({ signal: controller.signal });
+      } catch (error) {
+        fail(error);
+        return;
+      }
+
+      request.then((token) => {
+        if (settled) return;
+        finish();
+        resolve(token);
+      }, fail);
+    });
   }
 
   /**
@@ -788,9 +858,12 @@ export class MqttStreamClient implements IMqttClient {
    * End the current mqtt.js client (force) and forget it, without changing the connection state
    *
    * Internal teardown, as opposed to the owner's disconnect(): it neither stops renewal nor
-   * cancels retries, because it is part of the recovery that schedules them.
+   * cancels retries, because it is part of the recovery that schedules them. It does cancel an
+   * OAuth token request still being awaited, which belongs to the connection being replaced.
    */
   private async teardownClient(): Promise<void> {
+    this.abortTokenRequest?.(new Error('OAuth token request cancelled, MQTT client torn down'));
+
     const client = this.client;
     if (!client) {
       return;
