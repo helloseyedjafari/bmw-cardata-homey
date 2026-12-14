@@ -132,7 +132,7 @@ Triggers fire only when a value really changes between two known states: never o
 | Drive session started                       | the car first moves more than 50 m after being parked (start location and mileage are tags)                | the location items, `vehicle.trip.segment.end.*`                              |
 | Drive session completed                     | a trip ends (start and end location and mileage are tags)                                                  | `vehicle.trip.segment.end.time`, `vehicle.trip.segment.end.travelledDistance` |
 | Refuelled                                   | the fuel level rises by more than the threshold in the device settings (petrol, diesel and plug-in hybrid) | the fuel items                                                                |
-| Car data stream changed                     | the stream goes Live, Reconnecting, Off or Unavailable (the new state is a tag)                            | none                                                                          |
+| Car data stream changed                     | the stream goes Live, Reconnecting, No data, Off or Unavailable (the new state is a tag)                   | none                                                                          |
 
 | Condition                                             | True when                                                                         | Needs these data items                              |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------- |
@@ -164,8 +164,10 @@ The live stream recovers by itself. If it can't start, or a login renewal or the
 
 Each car shows two extra values in Homey:
 
-- **Car data stream**: Live, Connecting, Reconnecting, Off (turned off in the device settings) or Unavailable (the app can't start the stream at all, for example after a failed sign-in).
+- **Car data stream**: Live, Connecting, Reconnecting, No data (connected, but BMW sends nothing the car is known to have uploaded), Off (turned off in the device settings) or Unavailable (the app can't start the stream at all, for example after a failed sign-in).
 - **Last car data**: when the car measured the newest data received, by stream or by poll. It uses the car's own timestamps, so old data replayed after a reconnect doesn't look fresh.
+
+The app compares the half-hourly poll with what the stream delivered. If the poll shows the car uploaded data more than 15 minutes after the newest data the stream delivered, the stream shows No data until the next stream message. A parked car never causes it.
 
 A parked car can stay silent for hours while the stream is perfectly fine. Use the **Car data stream is live** condition to decide whether a battery level read earlier is still current.
 
@@ -190,6 +192,7 @@ App settings (Apps, CarData for BMW & MINI, Configure): your **geofences** for t
 - **The stream keeps disconnecting and reconnecting.** BMW allows **one** live stream per account. If another client streams from the same account, the two disconnect each other. Examples are the original "BMW / Mini Connected" Homey app with streaming on, Home Assistant BMW CarData integrations and evcc. Turn the stream off in all but one of them.
 - **Last car data is hours old.** That's normal for a parked car. Lock or unlock the car, or start the climate in the My BMW app, and it should update within seconds.
 - **Car data stream says Unavailable.** The app can't start the stream, for example after a failed sign-in. Use the device's **Repair** option to sign in again.
+- **Car data stream says No data.** BMW sends nothing on the stream. Usually the data selection is empty or was reset. Open the CarData tile in the BMW portal, check the items under **Change data selection** ([step 2](#step-2-choose-the-data-the-stream-sends)) and press **Submit and initiate stream**. Then lock or unlock the car: the stream shows Live again with the first message.
 - **The code in Homey expired.** The code is valid for a few minutes. Press **Try Again** to get a new one.
 - **The lock state arrives late.** BMW sends the lock state only now and then, so lock and unlock Flows can run late.
 

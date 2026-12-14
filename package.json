@@ -1,6 +1,6 @@
 {
   "name": "com.seyedjafari.bmwconnected",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "main": "app.ts",
   "scripts": {
     "prebuild": "copyfiles -f -V -E \"./shared/pair_repair/*.*\" ./drivers/bmw/pair && copyfiles -f -V -E \"./shared/pair_repair/*.*\" ./drivers/bmw/repair && copyfiles -f -V -E \"./shared/pair_repair/*.*\" ./drivers/mini/pair && copyfiles -f -V -E \"./shared/pair_repair/*.*\" ./drivers/mini/repair",

@@ -5,8 +5,8 @@
         "nl": "Autodata-stream !{{is|is niet}} live"
     },
     "hint": {
-        "en": "Checks whether the real-time car data stream is connected and delivering data. While it is live, changes in the car reach Homey within seconds. When it shows No data, Reconnecting, Off or Unavailable, it isn't live: the app falls back to periodic API polling, which can be minutes or hours behind.",
-        "nl": "Controleert of de realtime autodata-stream verbonden is en data levert. Zolang de stream live is, komen wijzigingen in de auto binnen enkele seconden in Homey aan. Bij Geen data, Opnieuw verbinden, Uit of Niet beschikbaar is hij niet live: de app valt terug op periodiek pollen van de API, wat minuten of uren achterloopt."
+        "en": "Checks whether the real-time car data stream is connected and delivering data. While it is live, changes in the car reach Homey within seconds. When it shows No data, Connecting, Reconnecting, Off or Unavailable, it isn't live: the app falls back to periodic API polling, which can be minutes or hours behind.",
+        "nl": "Controleert of de realtime autodata-stream verbonden is en data levert. Zolang de stream live is, komen wijzigingen in de auto binnen enkele seconden in Homey aan. Bij Geen data, Verbinden, Opnieuw verbinden, Uit of Niet beschikbaar is hij niet live: de app valt terug op periodiek pollen van de API, wat minuten of uren achterloopt."
     },
     "args": [
         {
