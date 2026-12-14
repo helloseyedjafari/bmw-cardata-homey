@@ -167,7 +167,7 @@ Each car shows two extra values in Homey:
 - **Car data stream**: Live, Connecting, Reconnecting, No data (connected, but BMW sends nothing the car is known to have uploaded), Off (turned off in the device settings) or Unavailable (the app can't start the stream at all, for example after a failed sign-in).
 - **Last car data**: when the car measured the newest data received, by stream or by poll. It uses the car's own timestamps, so old data replayed after a reconnect doesn't look fresh.
 
-The app compares the half-hourly poll with what the stream delivered. If the poll shows the car uploaded data more than 15 minutes after the newest data the stream delivered, the stream shows No data until the next stream message. Only items the stream has sent before count (until it has sent anything, the step 2 items), and data measured while the stream was down doesn't count.
+The app compares the half-hourly poll with what the stream delivered. If the poll shows the car uploaded data more than 15 minutes after the newest data the stream delivered, the stream shows No data until the next stream message. Only items the stream has sent before count (until it has sent anything, the step 2 items), and data measured while the stream was down doesn't count. It needs API polling, which is on by default.
 
 A parked car can stay silent for hours while the stream is perfectly fine, and that never shows as No data. Use the **Car data stream is live** condition to decide whether a battery level read earlier is still current.
 

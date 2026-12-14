@@ -88,10 +88,22 @@ export interface NoDataCheck {
   now: number;
 }
 
+/**
+ * What one No data check found.
+ *
+ * - `NO_DATA`: the poll shows the car uploaded data the stream should have delivered but did not.
+ * - `STREAM_KEPT_UP`: the poll has data to compare, and the stream delivered it or was never due
+ *   to (the newest compared item was measured within the grace period of the stream's baseline,
+ *   or before it).
+ * - `NOTHING_TO_COMPARE`: no compared item in the poll has a valid timestamp, so the poll says
+ *   nothing about the stream either way.
+ */
+export type NoDataOutcome = 'NO_DATA' | 'STREAM_KEPT_UP' | 'NOTHING_TO_COMPARE';
+
 /** Outcome of one No data check, with the numbers behind it for the event log. */
 export interface NoDataVerdict {
-  /** True when the poll shows the car uploaded data the stream should have delivered but did not. */
-  noData: boolean;
+  /** What the check found. Only `NO_DATA` is a reason to show No data. */
+  outcome: NoDataOutcome;
   /** Newest time the car measured any compared item in the poll, or undefined when none had a valid timestamp. */
   pollTimeMs: number | undefined;
   /** Key of the compared item behind `pollTimeMs`. */
@@ -111,7 +123,7 @@ export interface NoDataVerdict {
  * because BMW and Homey clocks can differ.
  *
  * @param check - Poll result, stream knowledge and clock (see `NoDataCheck`)
- * @returns Verdict with the poll time, the item behind it and the baseline used
+ * @returns Verdict with the outcome, the poll time, the item behind it and the baseline used
  */
 export function evaluateStreamNoData(check: NoDataCheck): NoDataVerdict {
   const comparedKeys: ReadonlySet<string> =
@@ -135,7 +147,15 @@ export function evaluateStreamNoData(check: NoDataCheck): NoDataVerdict {
   }
 
   const baselineMs = Math.max(check.streamDataTimeMs ?? -Infinity, check.connectedSinceMs);
-  const noData = pollTimeMs !== undefined && pollTimeMs > baselineMs + NO_DATA_GRACE_MS;
 
-  return { noData, pollTimeMs, newestItem, baselineMs };
+  let outcome: NoDataOutcome;
+  if (pollTimeMs === undefined) {
+    outcome = 'NOTHING_TO_COMPARE';
+  } else if (pollTimeMs > baselineMs + NO_DATA_GRACE_MS) {
+    outcome = 'NO_DATA';
+  } else {
+    outcome = 'STREAM_KEPT_UP';
+  }
+
+  return { outcome, pollTimeMs, newestItem, baselineMs };
 }

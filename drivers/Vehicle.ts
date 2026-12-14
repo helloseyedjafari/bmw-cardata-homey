@@ -71,6 +71,14 @@ type EvChargingState = 'plugged_in_charging' | 'plugged_in_paused' | 'plugged_in
  */
 type StreamNoDataFlag = 'SET' | 'CLEAR' | 'UNREAD';
 
+/**
+ * What ended No data, for the event log: a stream message (with the time the car measured it and
+ * the number of items it carried), or the owner turning streaming off.
+ */
+type StreamNoDataClearCause =
+  | { by: 'stream message'; messageTimeMs: number; items: number }
+  | { by: 'streaming turned off' };
+
 export class Vehicle extends Device {
   currentVehicleState: VehicleStatus | null = null;
 
@@ -122,7 +130,8 @@ export class Vehicle extends Device {
   // When the stream last became live after an outage longer than STREAM_OUTAGE_RESET_MS (epoch ms).
   // Memory only, like _streamDataTimeMs.
   private _streamConnectedSinceMs?: number;
-  // When the stream last went down (epoch ms), to tell a short outage from a long one
+  // When the stream last went down (epoch ms), to tell a short outage from a long one. Forgotten
+  // when streaming is turned off, so turning it back on always starts fresh.
   private _streamDownSinceMs?: number;
   // Whether the stream was live (connected or No data) at the last state change. Undefined until
   // the first one, which counts as down.
@@ -348,8 +357,10 @@ export class Vehicle extends Device {
     // Check if streaming is enabled
     if (!settings.streamingEnabled) {
       this.logger?.info('MQTT streaming disabled in settings');
-      await this.clearStreamNoData('streaming turned off');
+      // Flag and state change together, before the store is awaited (see clearStreamNoData)
+      const cleared = this.clearStreamNoData({ by: 'streaming turned off' });
       await this.setStreamState(StreamState.DISABLED);
+      await cleared;
       return;
     }
 
@@ -686,8 +697,10 @@ export class Vehicle extends Device {
   private async stopMqttStreaming(): Promise<void> {
     this._streamingEnabled = false;
     this.cancelStreamRetry();
-    await this.clearStreamNoData('streaming turned off');
+    // Flag and state change together, before the store is awaited (see clearStreamNoData)
+    const cleared = this.clearStreamNoData({ by: 'streaming turned off' });
     await this.setStreamState(StreamState.DISABLED);
+    await cleared;
     await this.disposeMqttClient();
   }
 
@@ -717,6 +730,10 @@ export class Vehicle extends Device {
       requested === StreamState.CONNECTED || requested === StreamState.NO_DATA,
       Date.now()
     );
+    if (requested === StreamState.DISABLED) {
+      // Turned off on purpose, not an outage: turning it back on starts fresh, however soon that is
+      this._streamDownSinceMs = undefined;
+    }
     const next =
       requested === StreamState.CONNECTED && this.isStreamNoData()
         ? StreamState.NO_DATA
@@ -828,15 +845,25 @@ export class Vehicle extends Device {
    * The flag and the event log change before the first await; only the store write is awaited
    * after that (see setStreamNoData).
    *
-   * @param by - What ended No data
+   * @param cause - What ended No data. A stream message adds when the car measured it and how many
+   *   items it carried, so the event log shows which message cleared it.
    */
-  private async clearStreamNoData(by: 'stream message' | 'streaming turned off'): Promise<void> {
+  private async clearStreamNoData(cause: StreamNoDataClearCause): Promise<void> {
     if (!this.isStreamNoData()) {
       return;
     }
     const persisted = this.setStreamNoData(false);
-    this.eventLog?.record('stream', { event: 'no data cleared', by });
-    this.logger?.info(`Stream No data cleared by ${by} for vehicle ${this.deviceData.id}`);
+    if (cause.by === 'stream message') {
+      this.eventLog?.record('stream', {
+        event: 'no data cleared',
+        by: cause.by,
+        messageTime: new Date(cause.messageTimeMs).toISOString(),
+        items: cause.items,
+      });
+    } else {
+      this.eventLog?.record('stream', { event: 'no data cleared', by: cause.by });
+    }
+    this.logger?.info(`Stream No data cleared by ${cause.by} for vehicle ${this.deviceData.id}`);
     await persisted;
   }
 
@@ -920,7 +947,11 @@ export class Vehicle extends Device {
 
       if (this.isStreamNoData()) {
         // Flag and state change together, before the store is awaited (see detectStreamNoData)
-        const cleared = this.clearStreamNoData('stream message');
+        const cleared = this.clearStreamNoData({
+          by: 'stream message',
+          messageTimeMs: measuredAt,
+          items: Object.keys(message.data).length,
+        });
         if (this._streamState === StreamState.NO_DATA) {
           await this.setStreamState(StreamState.CONNECTED);
         }
@@ -959,7 +990,7 @@ export class Vehicle extends Device {
         connectedSinceMs,
         now: Date.now(),
       });
-      if (!verdict.noData) {
+      if (verdict.outcome !== 'NO_DATA') {
         return;
       }
 

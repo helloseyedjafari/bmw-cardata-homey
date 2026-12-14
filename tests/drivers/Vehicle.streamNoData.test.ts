@@ -322,6 +322,24 @@ describe('Vehicle No data stream state', () => {
       expect(streamState()).toBe('connected');
     });
 
+    it('should_stayLive_when_streamDeliversOnlyOtherItemsOfTheSameUpload', async () => {
+      // The owner unticked TRUNK later: it was learned, but the stream no longer carries it
+      store.set(STORE_KEY_STREAM_LEARNED_KEYS, [K, TRUNK]);
+      await connect();
+      setTime(20);
+      await handleMessage(streamMessage(at(20), K));
+      setTime(40);
+      pollReturns({ [TRUNK]: at(20) });
+
+      await poll();
+      await settle();
+
+      // Any streamed item counts for the stream time, so the rest of the batch shows the stream is alive
+      expect(streamState()).toBe('connected');
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBeUndefined();
+      expect(streamEvents()).toEqual([]);
+    });
+
     it('should_useReadmeItems_when_streamDeliveredNothingYet', async () => {
       await connect();
       setTime(20);
@@ -403,7 +421,22 @@ describe('Vehicle No data stream state', () => {
       expect(eventLogRecord).toHaveBeenCalledWith('stream', {
         event: 'no data cleared',
         by: 'stream message',
+        messageTime: at(40),
+        items: 1,
       });
+    });
+
+    it('should_recordMessageTimeAndItemCount_when_streamMessageClearsNoData', async () => {
+      await reachNoData();
+      eventLogRecord.mockClear();
+
+      // Measured 5 minutes ago, carrying two items
+      await handleMessage(streamMessage(at(35), K, TRUNK));
+      await settle();
+
+      expect(streamEvents()).toEqual([
+        { event: 'no data cleared', by: 'stream message', messageTime: at(35), items: 2 },
+      ]);
     });
 
     it('should_clearOnlyOnce_when_messagesArriveTogetherDuringNoData', async () => {
@@ -417,7 +450,9 @@ describe('Vehicle No data stream state', () => {
       ]);
       await settle();
 
-      expect(streamEvents()).toEqual([{ event: 'no data cleared', by: 'stream message' }]);
+      expect(streamEvents()).toEqual([
+        { event: 'no data cleared', by: 'stream message', messageTime: at(40), items: 1 },
+      ]);
       expect(triggerCard.trigger).toHaveBeenCalledTimes(1);
     });
 
@@ -455,6 +490,7 @@ describe('Vehicle No data stream state', () => {
       await reachNoData();
       eventLogRecord.mockClear();
 
+      setTime(41);
       await vehicle['stopMqttStreaming']();
 
       expect(streamState()).toBe('disabled');
@@ -464,11 +500,81 @@ describe('Vehicle No data stream state', () => {
         by: 'streaming turned off',
       });
 
-      // Turned back on: starts fresh
+      // Turned back on within 5 minutes: starts fresh
       setStreamingSettingInStore(true);
+      setTime(42);
       await connect();
 
       expect(streamState()).toBe('connected');
+
+      // The upload that raised No data was measured before the toggle: it does not count again
+      setTime(70);
+      pollReturns({ [K]: at(20) });
+      await poll();
+      await settle();
+
+      expect(streamState()).toBe('connected');
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBe(false);
+    });
+
+    it('should_notCountDataMeasuredWhileStreamingWasOff_when_turnedBackOnWithinFiveMinutes', async () => {
+      await connect();
+      await handleMessage(streamMessage(at(0), K));
+
+      setTime(20);
+      await vehicle['stopMqttStreaming']();
+      setStreamingSettingInStore(true);
+      setTime(22);
+      await connect();
+
+      // The car uploaded while streaming was off: nothing the stream could have delivered
+      setTime(40);
+      pollReturns({ [K]: at(21) });
+      await poll();
+      await settle();
+
+      expect(streamState()).toBe('connected');
+      expect(streamEvents()).toEqual([]);
+    });
+
+    it('should_notCountDataMeasuredWhileStreamingWasOff_when_disabledAtInitAndTurnedBackOn', async () => {
+      await connect();
+      await handleMessage(streamMessage(at(0), K));
+
+      setTime(20);
+      setStreamingSettingInStore(false);
+      await vehicle['initializeMqttStreaming']();
+      expect(streamState()).toBe('disabled');
+      setStreamingSettingInStore(true);
+      setTime(22);
+      await connect();
+
+      setTime(40);
+      pollReturns({ [K]: at(21) });
+      await poll();
+      await settle();
+
+      expect(streamState()).toBe('connected');
+      expect(streamEvents()).toEqual([]);
+    });
+
+    it('should_stillDetectNoData_when_streamMissesAnUploadAfterBeingTurnedBackOn', async () => {
+      await connect();
+      await handleMessage(streamMessage(at(0), K));
+
+      setTime(20);
+      await vehicle['stopMqttStreaming']();
+      setStreamingSettingInStore(true);
+      setTime(22);
+      await connect();
+
+      // Measured after the stream came back, more than 15 minutes later, and never delivered
+      setTime(60);
+      pollReturns({ [K]: at(40) });
+      await poll();
+      await settle();
+
+      expect(streamState()).toBe('no_data');
     });
 
     it('should_clearNoDataAndShowOff_when_streamingDisabledAtInit', async () => {
@@ -558,6 +664,44 @@ describe('Vehicle No data stream state', () => {
         'no data',
         'no data cleared',
       ]);
+    });
+
+    it('should_showOffAtOnce_when_streamingTurnedOffWhileFlagIsBeingCleared', async () => {
+      await reachNoData();
+      const flagWrites = holdFlagWrites();
+
+      const stopping = vehicle['stopMqttStreaming']();
+      await settleFully();
+
+      // Off is shown before the store answers, and the client is disconnected last
+      expect(streamState()).toBe('disabled');
+      expect(vehicle['isStreamNoData']()).toBe(false);
+      expect(flagWrites.pendingCount()).toBe(1);
+      expect(clients[0].disconnect).not.toHaveBeenCalled();
+
+      flagWrites.release();
+      await stopping;
+
+      expect(clients[0].disconnect).toHaveBeenCalled();
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBe(false);
+    });
+
+    it('should_showOffAtOnce_when_streamingDisabledAtInitWhileFlagIsBeingCleared', async () => {
+      await reachNoData();
+      const flagWrites = holdFlagWrites();
+      setStreamingSettingInStore(false);
+
+      const initializing = vehicle['initializeMqttStreaming']();
+      await settleFully();
+
+      expect(streamState()).toBe('disabled');
+      expect(vehicle['isStreamNoData']()).toBe(false);
+      expect(flagWrites.pendingCount()).toBe(1);
+
+      flagWrites.release();
+      await initializing;
+
+      expect(store.get(STORE_KEY_STREAM_NO_DATA)).toBe(false);
     });
 
     it('should_endReconnecting_when_connectionDropsWhileDetectionWritesFlag', async () => {

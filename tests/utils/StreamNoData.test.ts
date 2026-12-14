@@ -47,7 +47,7 @@ describe('StreamNoData', () => {
       const verdict = evaluateStreamNoData(check({ polled: { [K]: point(T0 + 20 * min) } }));
 
       expect(verdict).toEqual({
-        noData: true,
+        outcome: 'NO_DATA',
         pollTimeMs: T0 + 20 * min,
         newestItem: K,
         baselineMs: T0,
@@ -60,8 +60,8 @@ describe('StreamNoData', () => {
         check({ polled: { [K]: point(T0 + 15 * min + 1) } })
       );
 
-      expect(atGrace.noData).toBe(false);
-      expect(justPastGrace.noData).toBe(true);
+      expect(atGrace.outcome).toBe('STREAM_KEPT_UP');
+      expect(justPastGrace.outcome).toBe('NO_DATA');
     });
 
     it('should_notReportNoData_when_parkedCarPollRepeatsStreamedData', () => {
@@ -69,14 +69,14 @@ describe('StreamNoData', () => {
         check({ polled: { [K]: point(T0) }, now: T0 + 6 * 60 * min })
       );
 
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('STREAM_KEPT_UP');
       expect(verdict.pollTimeMs).toBe(T0);
     });
 
     it('should_ignoreItemsTheStreamNeverDelivered_when_learnedKeysExist', () => {
       const verdict = evaluateStreamNoData(check({ polled: { [P]: point(T0 + 40 * min) } }));
 
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('NOTHING_TO_COMPARE');
       expect(verdict.pollTimeMs).toBeUndefined();
       expect(verdict.newestItem).toBeUndefined();
     });
@@ -91,8 +91,8 @@ describe('StreamNoData', () => {
         check({ ...base, polled: { [P]: point(T0 + 20 * min) } })
       );
 
-      expect(defaultItem.noData).toBe(true);
-      expect(otherItem.noData).toBe(false);
+      expect(defaultItem.outcome).toBe('NO_DATA');
+      expect(otherItem.outcome).toBe('NOTHING_TO_COMPARE');
     });
 
     it('should_useConnectedSince_when_streamTimeIsOlderOrMissing', () => {
@@ -101,9 +101,9 @@ describe('StreamNoData', () => {
       const older = evaluateStreamNoData(check({ polled, streamDataTimeMs: T0 - 60 * min }));
       const missing = evaluateStreamNoData(check({ polled, streamDataTimeMs: undefined }));
 
-      expect(older.noData).toBe(false);
+      expect(older.outcome).toBe('STREAM_KEPT_UP');
       expect(older.baselineMs).toBe(T0);
-      expect(missing.noData).toBe(false);
+      expect(missing.outcome).toBe('STREAM_KEPT_UP');
       expect(missing.baselineMs).toBe(T0);
     });
 
@@ -117,13 +117,13 @@ describe('StreamNoData', () => {
       );
 
       expect(verdict.baselineMs).toBe(T0 + 30 * min);
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('STREAM_KEPT_UP');
     });
 
     it('should_notReportNoData_when_dataMeasuredBeforeConnectedSince', () => {
       const verdict = evaluateStreamNoData(check({ polled: { [K]: point(T0 - 30 * min) } }));
 
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('STREAM_KEPT_UP');
     });
 
     it('should_clampFutureTimestampsToNow_when_clocksDiffer', () => {
@@ -132,7 +132,7 @@ describe('StreamNoData', () => {
       );
 
       expect(verdict.pollTimeMs).toBe(T0 + 10 * min);
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('STREAM_KEPT_UP');
     });
 
     it('should_keepTheFirstItem_when_severalFutureTimestampsClampToNow', () => {
@@ -154,8 +154,29 @@ describe('StreamNoData', () => {
         check({ polled: { [K]: { timestamp: 'foo 1', value: 1 } } })
       );
 
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('NOTHING_TO_COMPARE');
       expect(verdict.pollTimeMs).toBeUndefined();
+    });
+
+    it('should_haveNothingToCompare_when_pollIsEmpty', () => {
+      const verdict = evaluateStreamNoData(check({ polled: {} }));
+
+      expect(verdict.outcome).toBe('NOTHING_TO_COMPARE');
+      expect(verdict.pollTimeMs).toBeUndefined();
+      expect(verdict.newestItem).toBeUndefined();
+      expect(verdict.baselineMs).toBe(T0);
+    });
+
+    it('should_tellStreamKeptUpFromNothingToCompare', () => {
+      // A compared item measured before the baseline: there is something to compare, and it is fine
+      const keptUp = evaluateStreamNoData(check({ polled: { [K]: point(T0 - 5 * min) } }));
+      // Only an item the stream never carried: there is nothing to compare
+      const nothing = evaluateStreamNoData(check({ polled: { [P]: point(T0 + 40 * min) } }));
+
+      expect(keptUp.outcome).toBe('STREAM_KEPT_UP');
+      expect(keptUp.pollTimeMs).toBe(T0 - 5 * min);
+      expect(nothing.outcome).toBe('NOTHING_TO_COMPARE');
+      expect(nothing.pollTimeMs).toBeUndefined();
     });
 
     it('should_pickTheNewestComparedItem_when_severalAreCompared', () => {
@@ -178,7 +199,7 @@ describe('StreamNoData', () => {
     it('should_ignoreMalformedPoints', () => {
       const verdict = evaluateStreamNoData(check({ polled: { [K]: null, [P]: 'text' } }));
 
-      expect(verdict.noData).toBe(false);
+      expect(verdict.outcome).toBe('NOTHING_TO_COMPARE');
       expect(verdict.pollTimeMs).toBeUndefined();
     });
   });
