@@ -71,6 +71,9 @@ export const DEFAULT_NO_DATA_KEYS: readonly string[] = [
   TelematicKey.VEHICLE_STATUS_CONDITIONBASEDSERVICESCOUNT,
 ];
 
+/** `DEFAULT_NO_DATA_KEYS` as a set, built once for the per-poll lookups. */
+const DEFAULT_NO_DATA_KEY_SET: ReadonlySet<string> = new Set(DEFAULT_NO_DATA_KEYS);
+
 /** Inputs of one No data check, made after a successful poll. */
 export interface NoDataCheck {
   /** Result of the REST poll: telematic key to data point (`{ timestamp, value }`). */
@@ -112,7 +115,7 @@ export interface NoDataVerdict {
  */
 export function evaluateStreamNoData(check: NoDataCheck): NoDataVerdict {
   const comparedKeys: ReadonlySet<string> =
-    check.learnedKeys.size > 0 ? check.learnedKeys : new Set(DEFAULT_NO_DATA_KEYS);
+    check.learnedKeys.size > 0 ? check.learnedKeys : DEFAULT_NO_DATA_KEY_SET;
 
   let pollTimeMs: number | undefined;
   let newestItem: string | undefined;

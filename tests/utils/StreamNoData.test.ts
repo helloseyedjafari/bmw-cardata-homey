@@ -16,8 +16,8 @@ const min = 60_000;
 const K = 'vehicle.vehicle.travelledDistance';
 const P = 'vehicle.electricalSystem.battery.stateOfCharge';
 
-const point = (iso: string | number) => ({
-  timestamp: typeof iso === 'number' ? new Date(iso).toISOString() : iso,
+const point = (measuredAt: string | number) => ({
+  timestamp: typeof measuredAt === 'number' ? new Date(measuredAt).toISOString() : measuredAt,
   value: 1,
 });
 
@@ -62,6 +62,15 @@ describe('StreamNoData', () => {
 
       expect(atGrace.noData).toBe(false);
       expect(justPastGrace.noData).toBe(true);
+    });
+
+    it('should_notReportNoData_when_parkedCarPollRepeatsStreamedData', () => {
+      const verdict = evaluateStreamNoData(
+        check({ polled: { [K]: point(T0) }, now: T0 + 6 * 60 * min })
+      );
+
+      expect(verdict.noData).toBe(false);
+      expect(verdict.pollTimeMs).toBe(T0);
     });
 
     it('should_ignoreItemsTheStreamNeverDelivered_when_learnedKeysExist', () => {
@@ -167,9 +176,7 @@ describe('StreamNoData', () => {
     });
 
     it('should_ignoreMalformedPoints', () => {
-      const verdict = evaluateStreamNoData(
-        check({ polled: { [K]: null, [P]: 'text' } as Record<string, unknown> })
-      );
+      const verdict = evaluateStreamNoData(check({ polled: { [K]: null, [P]: 'text' } }));
 
       expect(verdict.noData).toBe(false);
       expect(verdict.pollTimeMs).toBeUndefined();
