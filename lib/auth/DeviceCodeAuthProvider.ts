@@ -385,10 +385,12 @@ export class DeviceCodeAuthProvider implements IAuthProvider {
    * @param refreshToken - Refresh token from previous authentication
    * @param options - Optional request options
    * @param options.signal - Cancels the refresh request while it is in flight. The promise then
-   *                         rejects with the signal's abort reason; nothing is retried or stored.
+   *                         rejects with the Error the signal was aborted with (e.g. a
+   *                         TimeoutError for the caller's deadline), or with a NetworkError when
+   *                         it was aborted without one. Nothing is retried or stored.
    * @returns New access token and possibly a new refresh token
    * @throws {AuthenticationError} If refresh fails
-   * @throws {NetworkError} If network request fails
+   * @throws {NetworkError} If network request fails, or the request was aborted without a reason
    */
   async refreshTokens(
     refreshToken: string,
@@ -496,14 +498,20 @@ export class DeviceCodeAuthProvider implements IAuthProvider {
    * Returns the complete token object including gcid and idToken needed for MQTT.
    *
    * @param options - Optional request options
-   * @param options.signal - Cancels the request, including a token refresh already in flight.
-   *                         The promise then rejects with the signal's abort reason.
+   * @param options.signal - Cancels the request, including a token refresh already in flight, or
+   *                         before it starts when the signal is already aborted. The promise then
+   *                         rejects with the Error the signal was aborted with (e.g. a
+   *                         TimeoutError for the caller's deadline), or with a NetworkError when
+   *                         it was aborted without one.
    * @returns Complete AuthToken object
    * @throws {AuthenticationError} If no tokens are available or refresh fails
+   * @throws {NetworkError} If the refresh request fails, or it was aborted without a reason
    */
   async getToken(options?: { signal?: AbortSignal }): Promise<AuthToken> {
     // A request that was cancelled before it started must not refresh anything
-    options?.signal?.throwIfAborted();
+    if (options?.signal?.aborted) {
+      throw this.abortReason(options.signal);
+    }
 
     // Try to load tokens from store if not in memory
     this.currentTokens ??= await this.tokenStore.retrieveToken(this.clientId);

@@ -578,6 +578,18 @@ describe('DeviceCodeAuthProvider - Comprehensive Tests', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
+    it('should_rejectWithNetworkError_when_signalAlreadyAbortedWithoutReason', async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      const outcome = authProvider.getToken({ signal: controller.signal });
+
+      // Same error as an abort without reason while the refresh is in flight
+      await expect(outcome).rejects.toThrow(NetworkError);
+      await expect(outcome).rejects.toThrow('Token refresh was aborted');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     it('should_keepWrappingNetworkFailuresAsNetworkError_when_signalGivenButNotAborted', async () => {
       mockFetch.mockRejectedValueOnce(new TypeError('Network request failed'));
       const controller = new AbortController();

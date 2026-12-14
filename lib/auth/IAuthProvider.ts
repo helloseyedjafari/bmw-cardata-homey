@@ -51,7 +51,8 @@ export interface IAuthProvider {
    *
    * @param options - Optional request options
    * @param options.signal - Cancels the request, including a token refresh already in flight.
-   *                         The promise then rejects with the signal's abort reason.
+   *                         The promise then rejects; an Error the signal was aborted with
+   *                         (e.g. a TimeoutError for the caller's deadline) is passed on as it is.
    * @returns Promise resolving to complete auth token object
    * @throws {AuthenticationError} If no valid token is available
    */

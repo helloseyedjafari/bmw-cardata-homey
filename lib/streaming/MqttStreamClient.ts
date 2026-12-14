@@ -112,6 +112,17 @@ interface MqttCredentials {
 type RecoveryTrigger = 'auth-error' | 'renewal' | 'retry';
 
 /**
+ * Rejection of an OAuth token request that the client cancelled itself (owner disconnect or
+ * teardown), as opposed to a request that failed or timed out
+ */
+class TokenRequestCancelledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TokenRequestCancelledError';
+  }
+}
+
+/**
  * A subscribe() call that has been sent to the broker and waits for its acknowledgement
  */
 interface PendingSubscription {
@@ -278,7 +289,9 @@ export class MqttStreamClient implements IMqttClient {
     this.clearRetryTimer();
     this.retryAttempt = 0;
     this.abortConnectWait?.();
-    this.abortTokenRequest?.(new Error('OAuth token request cancelled by disconnect()'));
+    this.abortTokenRequest?.(
+      new TokenRequestCancelledError('OAuth token request cancelled by disconnect()')
+    );
     this.setConnectionState('disconnected');
 
     const client = this.client;
@@ -473,7 +486,9 @@ export class MqttStreamClient implements IMqttClient {
    * Get MQTT credentials from OAuth tokens
    *
    * Fails with a TimeoutError if the token takes longer than TOKEN_ACQUISITION_TIMEOUT_MS, so a
-   * stalled refresh cannot keep a connect or recovery attempt waiting forever.
+   * stalled refresh cannot keep a connect or recovery attempt waiting forever. A failure is
+   * logged as an error, except when the client itself cancelled the request (owner disconnect or
+   * teardown), which is only logged at debug level.
    */
   private async getMqttCredentials(): Promise<MqttCredentials> {
     try {
@@ -495,8 +510,13 @@ export class MqttStreamClient implements IMqttClient {
         expiresAt: token.expiresAt,
       };
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      this.logger?.error('Failed to get MQTT credentials', err);
+      if (error instanceof TokenRequestCancelledError) {
+        // The owner stopped the client or it was torn down: expected, not a failure
+        this.logger?.debug('MQTT credentials request cancelled', { reason: error.message });
+      } else {
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.logger?.error('Failed to get MQTT credentials', err);
+      }
       throw error;
     }
   }
@@ -512,6 +532,7 @@ export class MqttStreamClient implements IMqttClient {
    *
    * @returns The token from the auth provider
    * @throws {TimeoutError} If the provider does not answer in time
+   * @throws {TokenRequestCancelledError} If the client was disconnected or torn down meanwhile
    */
   private requestToken(): Promise<AuthToken> {
     return new Promise<AuthToken>((resolve, reject) => {
@@ -917,7 +938,9 @@ export class MqttStreamClient implements IMqttClient {
    * and rejects subscriptions still waiting for the client's acknowledgement.
    */
   private async teardownClient(): Promise<void> {
-    this.abortTokenRequest?.(new Error('OAuth token request cancelled, MQTT client torn down'));
+    this.abortTokenRequest?.(
+      new TokenRequestCancelledError('OAuth token request cancelled, MQTT client torn down')
+    );
 
     const client = this.client;
     if (!client) {
@@ -932,6 +955,8 @@ export class MqttStreamClient implements IMqttClient {
 
   /**
    * End a client that failed to connect (force) and forget it if it is still the current one
+   *
+   * Subscriptions still waiting for that client's acknowledgement are rejected.
    */
   private async discardClient(client: mqtt.MqttClient): Promise<void> {
     if (this.client === client) {

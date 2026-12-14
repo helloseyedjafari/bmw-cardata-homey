@@ -21,6 +21,7 @@ import { ILogger } from '../../../lib/types/ILogger';
 import { AuthToken } from '../../../lib/models/AuthToken';
 import { TimeoutError } from '../../../lib/types/errors';
 import {
+  DEFAULT_CONNECT_TIMEOUT,
   SUBSCRIBE_TIMEOUT_MS,
   TOKEN_ACQUISITION_TIMEOUT_MS,
 } from '../../../lib/streaming/constants';
@@ -1172,6 +1173,78 @@ describe('MqttStreamClient recovery', () => {
       await advance(2 * 60 * 60 * 1000);
       expect(connectCalls()).toBe(1);
     });
+
+    it('should_notLogAnError_when_ownerDisconnectCancelsPendingTokenRequestDuringRenewal', async () => {
+      await connectAndSubscribe();
+      stallNextTokenRequest();
+      await advance((3600 - 45) * 1000);
+      mockLogger.error.mockClear();
+
+      await client.disconnect();
+      await flush();
+
+      // The owner stopping the client is not a failure
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it('should_notLogCredentialsFailure_when_ownerDisconnectCancelsPendingTokenRequestDuringConnect', async () => {
+      stallNextTokenRequest();
+      const outcome = observe(client.connect());
+      await flush();
+
+      await client.disconnect();
+      await flush();
+
+      expect(outcome.state).toBe('rejected');
+      expect(mockLogger.error).not.toHaveBeenCalledWith(
+        'Failed to get MQTT credentials',
+        expect.anything()
+      );
+    });
+
+    it('should_stillLogCredentialsFailure_when_tokenRequestFails', async () => {
+      mockAuthProvider.getToken.mockRejectedValueOnce(new Error('token endpoint down'));
+
+      await expect(client.connect()).rejects.toThrow('token endpoint down');
+
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Failed to get MQTT credentials',
+        expect.objectContaining({ message: 'token endpoint down' })
+      );
+    });
+
+    it('should_stillLogCredentialsFailure_when_tokenRequestTimesOut', async () => {
+      stallNextTokenRequest();
+      const outcome = observe(client.connect());
+
+      await advance(TOKEN_ACQUISITION_TIMEOUT_MS);
+
+      expect(outcome.state).toBe('rejected');
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Failed to get MQTT credentials',
+        expect.any(TimeoutError)
+      );
+    });
+
+    it('should_abortRecoveryTokenRequest_when_ownerConnectsWhileRecoveryWaitsForItsToken', async () => {
+      await connectAndSubscribe();
+      const request = stallNextTokenRequest();
+      emitAuthError(created[0]);
+      await flush(); // recovery tore down the old client and waits for its token
+      expect(request.signal).toBeDefined();
+      expect(request.signal?.aborted).toBe(false);
+
+      // connect() replaces whatever is left over, which includes the recovery's token request
+      const connecting = observe(client.connect());
+      await flush();
+
+      expect(request.signal?.aborted).toBe(true);
+      expect(connecting.state).toBe('fulfilled');
+      expect(mockLogger.error).not.toHaveBeenCalledWith(
+        'Failed to get MQTT credentials',
+        expect.anything()
+      );
+    });
   });
 
   describe('subscription deadline', () => {
@@ -1319,6 +1392,25 @@ describe('MqttStreamClient recovery', () => {
       expect(jest.getTimerCount()).toBe(0);
       await advance(2 * 60 * 60 * 1000);
       expect(connectCalls()).toBe(2);
+    });
+
+    it('should_rejectPendingSubscribe_when_clientIsDiscardedAfterFailedConnect', async () => {
+      behaviours.push('hang');
+      const connecting = observe(client.connect());
+      await advance(5000);
+      // mqtt.js reports the socket as connected before it emits 'connect' to the app
+      created[0].connected = true;
+      silentSubscribes = 1;
+      const subscribing = observe(client.subscribe('TEST_VIN_123'));
+      await flush();
+      expect(subscribing.state).toBe('pending');
+
+      await advance(DEFAULT_CONNECT_TIMEOUT - 5000); // connect times out, the client is discarded
+
+      expect(connecting.state).toBe('rejected');
+      expect(subscribing.state).toBe('rejected'); // promptly, not at its own deadline 5 s later
+      expect((subscribing.error as Error).message).toContain('closed before the subscription');
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 });
