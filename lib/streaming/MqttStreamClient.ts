@@ -22,6 +22,7 @@ import {
   DEFAULT_RECONNECT_PERIOD,
   DEFAULT_CONNECT_TIMEOUT,
   TOKEN_ACQUISITION_TIMEOUT_MS,
+  SUBSCRIBE_TIMEOUT_MS,
   DEFAULT_QOS,
   RECOVERY_RETRY_DELAYS,
   CREDENTIAL_RENEWAL,
@@ -111,6 +112,14 @@ interface MqttCredentials {
 type RecoveryTrigger = 'auth-error' | 'renewal' | 'retry';
 
 /**
+ * A subscribe() call that has been sent to the broker and waits for its acknowledgement
+ */
+interface PendingSubscription {
+  client: mqtt.MqttClient; // The client the subscription was sent on
+  cancel: (reason: Error) => void; // Rejects the subscribe() call and stops its deadline timer
+}
+
+/**
  * Event handler map
  */
 type EventHandlers = {
@@ -136,7 +145,8 @@ type EventHandlers = {
  *
  * Every wait on the network is bounded, so a stalled request ends in an error that the steps
  * above handle instead of leaving the stream stuck: the OAuth token request that precedes each
- * (re)connect (TOKEN_ACQUISITION_TIMEOUT_MS) and the broker connection (connectTimeout).
+ * (re)connect (TOKEN_ACQUISITION_TIMEOUT_MS), the broker connection (connectTimeout) and the
+ * broker's acknowledgement of a subscription (SUBSCRIBE_TIMEOUT_MS).
  */
 export class MqttStreamClient implements IMqttClient {
   private client?: mqtt.MqttClient;
@@ -144,6 +154,7 @@ export class MqttStreamClient implements IMqttClient {
   private logger?: ILogger;
   private options: Required<MqttStreamClientOptions>;
   private subscriptions: Map<string, QoS>;
+  private pendingSubscriptions: Set<PendingSubscription>; // subscribe() calls awaiting SUBACK
   private connectionState: ConnectionState;
   private eventHandlers: EventHandlers;
   private vin?: string; // Vehicle VIN for client ID generation
@@ -190,6 +201,7 @@ export class MqttStreamClient implements IMqttClient {
     };
 
     this.subscriptions = new Map();
+    this.pendingSubscriptions = new Set();
     this.connectionState = 'disconnected';
     this.eventHandlers = {
       connect: [],
@@ -255,8 +267,9 @@ export class MqttStreamClient implements IMqttClient {
    * Disconnect from MQTT broker
    *
    * This is the owner stopping the client: it cancels credential renewal, any pending recovery
-   * retry and any recovery or connect attempt in flight, including its OAuth token request.
-   * Nothing reconnects afterwards until connect() is called again.
+   * retry and any recovery or connect attempt in flight, including its OAuth token request and
+   * any subscription still waiting for the broker. Nothing reconnects afterwards until
+   * connect() is called again.
    */
   async disconnect(): Promise<void> {
     this.stoppedByOwner = true;
@@ -274,6 +287,7 @@ export class MqttStreamClient implements IMqttClient {
     }
 
     this.logger?.info('Disconnecting from MQTT broker');
+    this.cancelPendingSubscriptions(client);
 
     // Graceful DISCONNECT only makes sense on an established connection
     await this.endClient(client, !client.connected);
@@ -299,12 +313,18 @@ export class MqttStreamClient implements IMqttClient {
   /**
    * Subscribe to MQTT topic
    *
+   * Fails with a TimeoutError if the broker does not acknowledge the subscription within
+   * SUBSCRIBE_TIMEOUT_MS, and with an Error if the client is disconnected or torn down while the
+   * acknowledgement is pending, so the caller never waits on a client that is gone. A topic whose
+   * subscription failed is not remembered as subscribed.
+   *
    * @param vinOrTopic - VIN to subscribe to, or full topic path
    *                     If just VIN provided, will construct {gcid}/{vin} topic
    * @param qos - Quality of Service level
    */
   async subscribe(vinOrTopic: string, qos: QoS = this.options.qos): Promise<void> {
-    if (!this.client?.connected) {
+    const client = this.client;
+    if (!client?.connected) {
       throw new Error('MQTT client not connected');
     }
 
@@ -316,13 +336,39 @@ export class MqttStreamClient implements IMqttClient {
     // If vinOrTopic already contains '/', assume it's a full topic
     const topic = vinOrTopic.includes('/') ? vinOrTopic : `${this.gcid}/${vinOrTopic}`;
 
-    return new Promise((resolve, reject) => {
-      if (!this.client) {
-        reject(new Error('MQTT client not available'));
-        return;
-      }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
 
-      this.client.subscribe(topic, { qos }, (error) => {
+      const finish = () => {
+        settled = true;
+        clearTimeout(timer);
+        this.pendingSubscriptions.delete(pending);
+      };
+
+      const pending: PendingSubscription = {
+        client,
+        cancel: (reason) => {
+          if (settled) return;
+          finish();
+          reject(reason);
+        },
+      };
+
+      const timer = this.startBackgroundTimer(() => {
+        const timeout = new TimeoutError(
+          'MQTT subscription not acknowledged',
+          SUBSCRIBE_TIMEOUT_MS
+        );
+        this.logger?.error('Failed to subscribe to MQTT topic', timeout, { topic });
+        pending.cancel(timeout);
+      }, SUBSCRIBE_TIMEOUT_MS);
+      this.pendingSubscriptions.add(pending);
+
+      const onAcknowledged = (error?: Error | null) => {
+        // Too late: the caller was already told it failed (deadline or teardown)
+        if (settled) return;
+        finish();
+
         if (error) {
           const err = error instanceof Error ? error : new Error(String(error));
           this.logger?.error('Failed to subscribe to MQTT topic', err, { topic });
@@ -332,7 +378,15 @@ export class MqttStreamClient implements IMqttClient {
           this.logger?.info('Subscribed to MQTT topic', { topic, qos });
           resolve();
         }
-      });
+      };
+
+      try {
+        client.subscribe(topic, { qos }, onAcknowledged);
+      } catch (error) {
+        if (settled) return;
+        finish();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -859,7 +913,8 @@ export class MqttStreamClient implements IMqttClient {
    *
    * Internal teardown, as opposed to the owner's disconnect(): it neither stops renewal nor
    * cancels retries, because it is part of the recovery that schedules them. It does cancel an
-   * OAuth token request still being awaited, which belongs to the connection being replaced.
+   * OAuth token request still being awaited, which belongs to the connection being replaced,
+   * and rejects subscriptions still waiting for the client's acknowledgement.
    */
   private async teardownClient(): Promise<void> {
     this.abortTokenRequest?.(new Error('OAuth token request cancelled, MQTT client torn down'));
@@ -871,6 +926,7 @@ export class MqttStreamClient implements IMqttClient {
 
     // Forget the client first so its closing events are recognised as stale
     this.client = undefined;
+    this.cancelPendingSubscriptions(client);
     await this.endClient(client, true);
   }
 
@@ -881,7 +937,21 @@ export class MqttStreamClient implements IMqttClient {
     if (this.client === client) {
       this.client = undefined;
     }
+    this.cancelPendingSubscriptions(client);
     await this.endClient(client, true);
+  }
+
+  /**
+   * Reject the subscriptions that wait for an acknowledgement from a client that is going away
+   *
+   * @param client - The client being ended; subscriptions sent on other clients are left alone
+   */
+  private cancelPendingSubscriptions(client: mqtt.MqttClient): void {
+    for (const pending of Array.from(this.pendingSubscriptions)) {
+      if (pending.client === client) {
+        pending.cancel(new Error('MQTT client closed before the subscription was acknowledged'));
+      }
+    }
   }
 
   /**

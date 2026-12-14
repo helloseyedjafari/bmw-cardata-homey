@@ -54,6 +54,16 @@ export const DEFAULT_CONNECT_TIMEOUT = 30000;
 export const TOKEN_ACQUISITION_TIMEOUT_MS = 30000;
 
 /**
+ * Maximum time to wait for the broker to acknowledge a subscription (milliseconds)
+ *
+ * mqtt.js only calls the subscribe callback when the broker answers with SUBACK. A broker that
+ * accepts the connection but never answers would otherwise leave the client looking connected
+ * while no vehicle data arrives, and a recovery stuck waiting for it would never schedule the
+ * next attempt. Past this deadline the subscription fails with a TimeoutError.
+ */
+export const SUBSCRIBE_TIMEOUT_MS = 30000;
+
+/**
  * Default Quality of Service level
  * 0 = At most once, 1 = At least once, 2 = Exactly once
  */
