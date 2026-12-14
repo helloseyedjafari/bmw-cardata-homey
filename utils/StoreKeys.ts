@@ -45,3 +45,16 @@ export const STORE_KEY_LAST_DATA_UPDATE = 'lastCarDataUpdate';
  * Persistent event log: Flow triggers fired and car data received (see utils/EventLog.ts)
  */
 export const STORE_KEY_EVENT_LOG = 'eventLog';
+
+/**
+ * Whether the stream is shown as "No data": connected, but a REST poll showed the car uploaded
+ * data the stream never delivered (boolean). Survives an app restart so a restart does not turn
+ * No data into Live and back (see utils/StreamNoData.ts).
+ */
+export const STORE_KEY_STREAM_NO_DATA = 'streamNoData';
+
+/**
+ * Telematic item keys the stream has delivered at least once (string array). Only grows. The No
+ * data check compares the REST poll with these items (see utils/StreamNoData.ts).
+ */
+export const STORE_KEY_STREAM_LEARNED_KEYS = 'streamLearnedKeys';

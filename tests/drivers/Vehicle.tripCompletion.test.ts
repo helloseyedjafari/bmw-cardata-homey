@@ -19,8 +19,10 @@ import { TelematicCategory, getKeysByCategory } from '../../lib/types/TelematicK
 import { createMockedVehicle } from '../helpers/vehicleTestHelper';
 import { UNKNOWN_FLOW_STATES } from '../../utils/FlowStates';
 
-// Mock TelematicKeys module
+// Mock TelematicKeys module. The TelematicKey enum stays real: utils/StreamNoData.ts, which
+// Vehicle imports, builds its default item list from it when the module loads.
 jest.mock('../../lib/types/TelematicKeys', () => ({
+  TelematicKey: jest.requireActual('../../lib/types/TelematicKeys').TelematicKey,
   TelematicCategory: {
     TRIP: 'TRIP',
     DRIVETRAIN: 'DRIVETRAIN',
