@@ -1,0 +1,200 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+import { ESSENTIAL_KEYS } from '../../lib/types/TelematicKeys';
+import {
+  DEFAULT_NO_DATA_KEYS,
+  NO_DATA_GRACE_MS,
+  NoDataCheck,
+  STREAM_OUTAGE_RESET_MS,
+  evaluateStreamNoData,
+} from '../../utils/StreamNoData';
+
+const T0 = Date.parse('2026-12-14T12:00:00Z');
+const min = 60_000;
+
+const K = 'vehicle.vehicle.travelledDistance';
+const P = 'vehicle.electricalSystem.battery.stateOfCharge';
+
+const point = (iso: string | number) => ({
+  timestamp: typeof iso === 'number' ? new Date(iso).toISOString() : iso,
+  value: 1,
+});
+
+/** A check where the stream delivered `K` at T0 and nothing else is known; override per test. */
+const check = (overrides: Partial<NoDataCheck> = {}): NoDataCheck => ({
+  polled: {},
+  learnedKeys: new Set([K]),
+  streamDataTimeMs: T0,
+  connectedSinceMs: T0,
+  now: T0 + 40 * min,
+  ...overrides,
+});
+
+describe('StreamNoData', () => {
+  describe('constants', () => {
+    it('should_waitFifteenMinutesBeforeReportingNoData', () => {
+      expect(NO_DATA_GRACE_MS).toBe(15 * min);
+    });
+
+    it('should_treatOutagesLongerThanFiveMinutesAsAReset', () => {
+      expect(STREAM_OUTAGE_RESET_MS).toBe(5 * min);
+    });
+  });
+
+  describe('evaluateStreamNoData', () => {
+    it('should_reportNoData_when_comparedItemMeasuredMoreThanGraceAfterBaseline', () => {
+      const verdict = evaluateStreamNoData(check({ polled: { [K]: point(T0 + 20 * min) } }));
+
+      expect(verdict).toEqual({
+        noData: true,
+        pollTimeMs: T0 + 20 * min,
+        newestItem: K,
+        baselineMs: T0,
+      });
+    });
+
+    it('should_notReportNoData_when_exactlyAtGrace', () => {
+      const atGrace = evaluateStreamNoData(check({ polled: { [K]: point(T0 + 15 * min) } }));
+      const justPastGrace = evaluateStreamNoData(
+        check({ polled: { [K]: point(T0 + 15 * min + 1) } })
+      );
+
+      expect(atGrace.noData).toBe(false);
+      expect(justPastGrace.noData).toBe(true);
+    });
+
+    it('should_ignoreItemsTheStreamNeverDelivered_when_learnedKeysExist', () => {
+      const verdict = evaluateStreamNoData(check({ polled: { [P]: point(T0 + 40 * min) } }));
+
+      expect(verdict.noData).toBe(false);
+      expect(verdict.pollTimeMs).toBeUndefined();
+      expect(verdict.newestItem).toBeUndefined();
+    });
+
+    it('should_useDefaultKeys_when_nothingLearned', () => {
+      const base = { learnedKeys: new Set<string>(), streamDataTimeMs: undefined };
+
+      const defaultItem = evaluateStreamNoData(
+        check({ ...base, polled: { [K]: point(T0 + 20 * min) } })
+      );
+      const otherItem = evaluateStreamNoData(
+        check({ ...base, polled: { [P]: point(T0 + 20 * min) } })
+      );
+
+      expect(defaultItem.noData).toBe(true);
+      expect(otherItem.noData).toBe(false);
+    });
+
+    it('should_useConnectedSince_when_streamTimeIsOlderOrMissing', () => {
+      const polled = { [K]: point(T0 + 10 * min) };
+
+      const older = evaluateStreamNoData(check({ polled, streamDataTimeMs: T0 - 60 * min }));
+      const missing = evaluateStreamNoData(check({ polled, streamDataTimeMs: undefined }));
+
+      expect(older.noData).toBe(false);
+      expect(older.baselineMs).toBe(T0);
+      expect(missing.noData).toBe(false);
+      expect(missing.baselineMs).toBe(T0);
+    });
+
+    it('should_useStreamTime_when_newerThanConnectedSince', () => {
+      const verdict = evaluateStreamNoData(
+        check({
+          polled: { [K]: point(T0 + 40 * min) },
+          streamDataTimeMs: T0 + 30 * min,
+          now: T0 + 60 * min,
+        })
+      );
+
+      expect(verdict.baselineMs).toBe(T0 + 30 * min);
+      expect(verdict.noData).toBe(false);
+    });
+
+    it('should_notReportNoData_when_dataMeasuredBeforeConnectedSince', () => {
+      const verdict = evaluateStreamNoData(check({ polled: { [K]: point(T0 - 30 * min) } }));
+
+      expect(verdict.noData).toBe(false);
+    });
+
+    it('should_clampFutureTimestampsToNow_when_clocksDiffer', () => {
+      const verdict = evaluateStreamNoData(
+        check({ polled: { [K]: point(T0 + 60 * min) }, now: T0 + 10 * min })
+      );
+
+      expect(verdict.pollTimeMs).toBe(T0 + 10 * min);
+      expect(verdict.noData).toBe(false);
+    });
+
+    it('should_keepTheFirstItem_when_severalFutureTimestampsClampToNow', () => {
+      const other = 'vehicle.drivetrain.batteryManagement.header';
+      const verdict = evaluateStreamNoData(
+        check({
+          learnedKeys: new Set([K, other]),
+          polled: { [K]: point(T0 + 60 * min), [other]: point(T0 + 90 * min) },
+          now: T0 + 10 * min,
+        })
+      );
+
+      expect(verdict.pollTimeMs).toBe(T0 + 10 * min);
+      expect(verdict.newestItem).toBe(K);
+    });
+
+    it('should_ignoreUnparseableTimestamps', () => {
+      const verdict = evaluateStreamNoData(
+        check({ polled: { [K]: { timestamp: 'foo 1', value: 1 } } })
+      );
+
+      expect(verdict.noData).toBe(false);
+      expect(verdict.pollTimeMs).toBeUndefined();
+    });
+
+    it('should_pickTheNewestComparedItem_when_severalAreCompared', () => {
+      const other = 'vehicle.drivetrain.batteryManagement.header';
+      const verdict = evaluateStreamNoData(
+        check({
+          learnedKeys: new Set([K, other]),
+          polled: {
+            [K]: point(T0 + 20 * min),
+            [other]: point(T0 + 25 * min),
+            [P]: point(T0 + 35 * min),
+          },
+        })
+      );
+
+      expect(verdict.newestItem).toBe(other);
+      expect(verdict.pollTimeMs).toBe(T0 + 25 * min);
+    });
+
+    it('should_ignoreMalformedPoints', () => {
+      const verdict = evaluateStreamNoData(
+        check({ polled: { [K]: null, [P]: 'text' } as Record<string, unknown> })
+      );
+
+      expect(verdict.noData).toBe(false);
+      expect(verdict.pollTimeMs).toBeUndefined();
+    });
+  });
+
+  describe('DEFAULT_NO_DATA_KEYS', () => {
+    it('should_matchReadmeStep2ItemsThatThePollCarries', () => {
+      const readme = readFileSync(join(__dirname, '../../README.md'), 'utf8');
+      const step2 = readme.slice(readme.indexOf('### Step 2'), readme.indexOf('### Step 3'));
+      const essential = new Set<string>(ESSENTIAL_KEYS);
+      const expected = [...step2.matchAll(/`(vehicle\.[^`]+)`/g)]
+        .map((match) => match[1])
+        .filter((item) => essential.has(item));
+
+      expect(expected).toHaveLength(35);
+      expect([...DEFAULT_NO_DATA_KEYS].sort()).toEqual([...expected].sort());
+    });
+
+    it('should_onlyListEssentialKeys', () => {
+      const essential = new Set<string>(ESSENTIAL_KEYS);
+
+      for (const key of DEFAULT_NO_DATA_KEYS) {
+        expect(essential.has(key)).toBe(true);
+      }
+    });
+  });
+});
