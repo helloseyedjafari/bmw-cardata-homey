@@ -127,7 +127,9 @@ export class Vehicle extends Device {
   // Newest time the car measured any item the stream delivered (epoch ms). Memory only: an app
   // restart forgets it, so data from before a restart never counts against the stream.
   private _streamDataTimeMs?: number;
-  // When the stream last became live after an outage longer than STREAM_OUTAGE_RESET_MS (epoch ms).
+  // When the stream last became live at a restart of connected-since (epoch ms): the first connect
+  // after an app start, after an outage longer than STREAM_OUTAGE_RESET_MS, or after streaming was
+  // turned off.
   // Memory only, like _streamDataTimeMs.
   private _streamConnectedSinceMs?: number;
   // When the stream last went down (epoch ms), to tell a short outage from a long one. Forgotten
@@ -870,9 +872,10 @@ export class Vehicle extends Device {
   /**
    * Keep track of when the stream is live, for the "connected since" time of the No data check.
    *
-   * Connected-since restarts when the stream comes back after an outage longer than
-   * STREAM_OUTAGE_RESET_MS (or the first time it connects after an app start). Shorter outages,
-   * such as the hourly login renewal, keep the earlier time.
+   * Connected-since restarts on the first connect after an app start, after an outage longer than
+   * STREAM_OUTAGE_RESET_MS, and after streaming was turned off (see setStreamState, which forgets
+   * the outage start then). Shorter outages, such as the hourly login renewal, keep the earlier
+   * time.
    *
    * @param up - Whether the stream is live now (connected, or connected without data)
    * @param now - Current time in epoch milliseconds
