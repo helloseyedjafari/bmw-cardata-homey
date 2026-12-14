@@ -61,7 +61,7 @@ The car uploads a batch of values, the stream pushes that batch within seconds, 
 
 On every successful poll, while the shown state is **Live**:
 
-1. Take the **compared items**: the poll's items that the stream has delivered at least once (the *learned items*, see below). Until the stream has delivered anything, use the default set instead: the README "Step 2" items that are also in the poll container.
+1. Take the **compared items**: the poll's items that the stream has delivered at least once (the _learned items_, see below). Until the stream has delivered anything, use the default set instead: the README "Step 2" items that are also in the poll container.
 2. **Poll time**: the newest time the car measured any compared item in this poll.
 3. **Stream time**: the newest time the car measured any item the stream delivered (any item, not only compared ones). If the stream has delivered nothing yet, use the **connected-since** time instead.
 4. **Connected-since**: when the stream last became Live after an outage longer than **5 minutes**. Shorter outages (the hourly renewal) don't reset it. Data measured while the stream was down doesn't count against it: if poll time is before connected-since, do nothing.
@@ -81,7 +81,8 @@ Why "any item" for stream time: if the owner later unticks one item, the stream 
 
 ### Persistence and reconnects
 
-- The No data flag, stream time, connected-since and the learned items are persisted in the device store. Writes are throttled like the existing last-update time, except changes of the flag, which are written at once.
+- The No data flag and the learned items are persisted in the device store and written when they change. They change rarely: the learned items only grow.
+- Stream time and connected-since live in memory only. An app restart counts as an outage longer than 5 minutes, so connected-since restarts at the first connection after a restart. Data measured before or during a restart therefore never counts against the stream. This is the cautious choice: it can only delay a detection, never cause a false one.
 - While the flag is set, an MQTT `connected` shows **No data** instead of **Live**. Reconnecting, Off and Unavailable still show as themselves while the flag is set, so the hourly renewal reads Reconnecting → No data, never Live.
 - After an app restart, the flag is read back, so a restart does not flip No data → Live → No data or raise a second alarm.
 
