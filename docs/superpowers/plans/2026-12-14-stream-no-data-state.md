@@ -271,12 +271,16 @@ git commit -m "Document the No data stream state and bump to 1.1.1"
 
 ### Task 6: Replay on real data, then install (not before 15 Dec 2026)
 
-- [ ] **Step 1:** Wait until the event log holds a parked night and at least one drive after 14 Dec 17:25 UTC. Fetch it: `homey api raw --path /api/app/com.seyedjafari.bmwconnected/getEventLog --json`.
-- [ ] **Step 2:** Write a throwaway replay script in the session scratchpad, not in the repo. It walks the entries in order and keeps the learned keys, stream time and connected-since:
+- [x] **Step 1 (done 2026-12-29):** Wait until the event log holds a parked night and at least one drive after 14 Dec 17:25 UTC. Fetch it: `homey api raw --path /api/app/com.seyedjafari.bmwconnected/getEventLog --json`.
+- [x] **Step 2 (done 2026-12-29):** Write a throwaway replay script in the session scratchpad, not in the repo. It walks the entries in order and keeps the learned keys, stream time and connected-since:
   - stream `data` entries feed the stream side,
   - `stream_state_changed` triggers feed connectivity,
   - each poll `data` entry is checked with the same rule and constants as `evaluateStreamNoData`.
 
   Expected: no poll would have set No data.
 
-- [ ] **Step 3:** If any would have, stop. Bring the case to the owner with the entries. Otherwise run `homey app install` from `main`, confirm the device shows **Car data stream: Live**, and check the event log for the next poll.
+  Result 2026-12-29: 38 polls over 19 h (28 Dec 18:36 to 29 Dec 13:37 UTC, parked stretches and six drives), 0 would have set No data. In every poll the newest compared item (position) carried exactly the stream's newest time. The rule fired on 5 of 6 polls when one drive's stream messages were removed from the log.
+
+- [x] **Step 3 (installed 2026-12-29 13:42 UTC from ea0a9eb; stream Live 13:47:59):** If any would have, stop. Bring the case to the owner with the entries. Otherwise run `homey app install` from `main`, confirm the device shows **Car data stream: Live**, and check the event log for the next poll.
+
+  Still to look at: the event log for the first poll after the install (14:17 UTC or later) should show no `no data` entry.
