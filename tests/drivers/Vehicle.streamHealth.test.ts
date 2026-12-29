@@ -20,6 +20,7 @@ import type { StreamMessage } from '../../lib/streaming/StreamMessage';
 import { DriveTrainType } from '../../lib/types/DriveTrainType';
 import { Capabilities } from '../../utils/Capabilities';
 import { Flows } from '../../utils/Flows';
+import { StreamState } from '../../utils/StreamState';
 import { STORE_KEY_LAST_DATA_UPDATE } from '../../utils/StoreKeys';
 import { createHomeyTimers, createMockedVehicle } from '../helpers/vehicleTestHelper';
 
@@ -784,6 +785,21 @@ describe('Vehicle stream health', () => {
       expect(triggerCard.trigger).toHaveBeenCalledWith(vehicle, { state: 'Off' }, {});
     });
 
+    // Homey resolves trigger() only when the started Flows finish, which a delay card postpones
+    it('should_notWaitForTheFlows_when_triggered', async () => {
+      triggerCard.trigger.mockReturnValue(new Promise(() => undefined));
+      await vehicle['setStreamState'](StreamState.CONNECTING);
+      let done = false;
+
+      void vehicle['setStreamState'](StreamState.CONNECTED).then(() => {
+        done = true;
+      });
+      await settle();
+
+      expect(triggerCard.trigger).toHaveBeenCalledTimes(1);
+      expect(done).toBe(true);
+    });
+
     it('should_logAndContinue_when_triggerFails', async () => {
       triggerCard.trigger.mockRejectedValue(new Error('flow engine down'));
       await vehicle['initializeMqttStreaming']();
@@ -794,7 +810,7 @@ describe('Vehicle stream health', () => {
 
       expect(streamState()).toBe('connected');
       expect(mockLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining('stream state changed trigger'),
+        expect.stringContaining('stream_state_changed trigger'),
         expect.any(Error)
       );
     });

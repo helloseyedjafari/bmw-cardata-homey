@@ -170,6 +170,8 @@ export class Vehicle extends Device {
 
   // API polling timer for periodic state updates
   private _apiPollingTimer?: NodeJS.Timeout;
+  private pendingRefuelling?: { before: number; after: number; timer: NodeJS.Timeout };
+  private static readonly REFUELLING_DEBOUNCE_WINDOW_MS = 5000;
 
   // Trip session debouncing
   private _tripDebounceTimer?: NodeJS.Timeout;
@@ -305,6 +307,7 @@ export class Vehicle extends Device {
    * @public Used by onInit and ConnectedDriver repair flow
    */
   async initializeVehicleDataAndServices(): Promise<void> {
+    this.cancelPendingRefuelling();
     // Cleanup existing connections (safe to call even if nothing running).
     // Cancelling also drops a pending stream start retry so re-initialisation starts from scratch.
     this.cancelStreamRetry();
@@ -1536,6 +1539,9 @@ export class Vehicle extends Device {
   /**
    * Get a device trigger card whose `trigger` first records the event in the event log.
    *
+   * `trigger` does not wait for the Flows: Homey resolves it only when they finish, delay cards
+   * included, which would hold up the stream, polling and device start. A failure is logged.
+   *
    * @param cardId - The Flow card ID
    */
   private getTriggerCard(cardId: string): {
@@ -1545,7 +1551,13 @@ export class Vehicle extends Device {
     return {
       trigger: (device: Device, tokens: object = {}, state: object = {}) => {
         this.eventLog?.record('trigger', { card: cardId, tokens });
-        return card.trigger(device, tokens, state);
+        void Promise.resolve(card.trigger(device, tokens, state)).catch((error: unknown) => {
+          this.logger?.error(
+            `Failed to fire the ${cardId} trigger for vehicle ${this.deviceData.id}`,
+            error instanceof Error ? error : undefined
+          );
+        });
+        return Promise.resolve();
       },
     };
   }
@@ -1702,29 +1714,10 @@ export class Vehicle extends Device {
           newFuelValue ? UnitConverter.ConvertFuel(newFuelValue, settings.fuelUnit) : null
         );
 
-        const oldFuelValue = this.currentVehicleState?.combustion?.fuelLevelLiters;
-        // Trigger refuelled flow if fuel level increased beyond threshold
-        if (
-          oldFuelValue !== undefined &&
-          newFuelValue - oldFuelValue >= this.settings.refuellingTriggerThreshold
-        ) {
-          const refuelledFlowCard = this.getTriggerCard(Flows.REFUELLED);
-          const location = this.stateManager.getLastLocation();
-          if (location && !location.address) {
-            await this.resolveAddress(location);
-            await this.stateManager.setLastLocation(location);
-          }
-          await refuelledFlowCard.trigger(
-            this,
-            {
-              FuelBeforeRefuelling: oldFuelValue,
-              FuelAfterRefuelling: newFuelValue,
-              RefuelledLiters: newFuelValue - oldFuelValue,
-              Location: location?.address ?? '',
-            },
-            {}
-          );
-        }
+        this.debounceRefuelling(
+          this.currentVehicleState?.combustion?.fuelLevelLiters,
+          newFuelValue
+        );
       }
     }
 
@@ -1736,6 +1729,52 @@ export class Vehicle extends Device {
     this.currentVehicleState = status;
 
     this.logger?.info(`Updated capabilities from status for vehicle ${status.vin}`);
+  }
+
+  private debounceRefuelling(previous: number | undefined, after: number): void {
+    const pending = this.pendingRefuelling;
+    const last = pending?.after ?? previous;
+    if (last === undefined || last === after || (!pending && after <= last)) {
+      return;
+    }
+
+    const before = pending?.before ?? last;
+    this.cancelPendingRefuelling();
+    const timer = setTimeout(() => {
+      this.pendingRefuelling = undefined;
+      if (after - before >= this.settings.refuellingTriggerThreshold) {
+        void this.triggerRefuelled(before, after).catch((error: unknown) => {
+          this.logger?.error(`Failed to trigger refuelled flow: ${String(error)}`);
+        });
+      }
+    }, Vehicle.REFUELLING_DEBOUNCE_WINDOW_MS);
+    this.pendingRefuelling = { before, after, timer };
+  }
+
+  private cancelPendingRefuelling(): void {
+    if (this.pendingRefuelling) {
+      clearTimeout(this.pendingRefuelling.timer);
+      this.pendingRefuelling = undefined;
+    }
+  }
+
+  private async triggerRefuelled(before: number, after: number): Promise<void> {
+    const refuelledFlowCard = this.getTriggerCard(Flows.REFUELLED);
+    const location = this.stateManager.getLastLocation();
+    if (location && !location.address) {
+      await this.resolveAddress(location);
+      await this.stateManager.setLastLocation(location);
+    }
+    await refuelledFlowCard.trigger(
+      this,
+      {
+        FuelBeforeRefuelling: before,
+        FuelAfterRefuelling: after,
+        RefuelledLiters: after - before,
+        Location: location?.address ?? '',
+      },
+      {}
+    );
   }
 
   async migrate_device_capabilities() {
@@ -1986,6 +2025,9 @@ export class Vehicle extends Device {
 
     // Stop API polling
     this.stopApiPolling();
+
+    // Drop a refuelling that has not settled yet
+    this.cancelPendingRefuelling();
 
     // Clear trip debounce timer
     if (this._tripDebounceTimer) {

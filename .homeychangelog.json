@@ -154,5 +154,8 @@
   },
   "1.1.1": {
     "en": "The car data stream now shows No data when it stays connected but BMW sends nothing although the car uploaded data, for example when the data selection in the BMW portal is empty. It used to show Live. The Car data stream changed trigger fires with No data, and Car data stream is live reads false until data arrives again. The live stream no longer gets stuck when a login renewal or the stream subscription never gets an answer: it retries instead. The battery widget no longer shows another car when the picked car is removed."
+  },
+  "1.1.2": {
+    "en": "A Flow with a delay no longer holds up the app: the live stream, updates and start-up carry on while the Flow runs. The refuelled trigger now waits for the fuel level to settle, so one refuel fires it once."
   }
 }

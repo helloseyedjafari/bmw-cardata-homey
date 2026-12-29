@@ -103,6 +103,7 @@ describe('Vehicle Trip Completion Detection', () => {
     };
 
     mockStateManager = {
+      setIsDriving: jest.fn().mockResolvedValue(undefined),
       getVehicleStatus: jest.fn().mockReturnValue(mockVehicleStatus),
       getLastTripCompleteLocation: jest.fn().mockReturnValue({
         label: 'Home',
@@ -355,8 +356,23 @@ describe('Vehicle Trip Completion Detection', () => {
 
       // Assert
       expect(mockLogger.error).toHaveBeenCalledWith(
-        'Failed to trigger drive session completed: Flow trigger failed'
+        expect.stringContaining('drive_session_completed trigger'),
+        expect.any(Error)
       );
+      expect(mockStateManager.setIsDriving).toHaveBeenCalledWith(false);
+    });
+
+    it('should_recordTheTrip_when_theFlowsHaveNotFinished', async () => {
+      mockFlowCard.trigger.mockReturnValue(new Promise(() => undefined));
+      const tripMessage = createStreamMessage({
+        'trip.distance': { value: 10, unit: 'km', timestamp: '2025-01-15T10:00:00Z' },
+      });
+
+      await vehicle['checkAndDebounceTripCompletion'](tripMessage);
+      await jest.runAllTimersAsync();
+
+      expect(mockStateManager.setLastTripCompleteMileage).toHaveBeenCalledWith(15000);
+      expect(mockStateManager.setIsDriving).toHaveBeenCalledWith(false);
     });
   });
 
